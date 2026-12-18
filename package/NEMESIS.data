@@ -1,0 +1,26 @@
+[nemesis]
+version=1.2
+id=nemesis.internet
+name=Nemesis Internet
+type=application,service
+package-version=0.1.0
+short-desc="Cellular internet through the Android Auto Wi-Fi link"
+detailed-desc="Uses your Android phone's cellular data over the existing wireless Android Auto hotspot. Requires the Nemesis Internet companion on the phone. The link reconnects automatically and pauses when projection ends."
+os=any
+models=any
+favicon=icon.png
+preuninstall=scripts/preuninstall.sh
+
+[app.0]
+kind=apk
+path=app/NemesisInternetHU.apk
+package=com.nemesis.internet.hu
+component=com.nemesis.internet.hu/.MainActivity
+uid=root
+
+[service.0]
+name=internet
+kind=sh
+path=svc/internet.sh
+uid=root
+mode=restart

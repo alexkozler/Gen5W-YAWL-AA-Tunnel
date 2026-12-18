@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Build both signed APKs, the Nemesis package, and a ready-to-extract USB bundle."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / "build"
+DIST = ROOT / "dist"
+VERSION = "0.1.0"
+
+
+def run(*args):
+    subprocess.run([str(a) for a in args], check=True)
+
+
+def build_app(name, min_api, sdk, tools, java, javac, keystore, keytool):
+    work = BUILD / name
+    work.mkdir(parents=True, exist_ok=True)
+    classes = work / "classes"
+    if classes.exists():
+        shutil.rmtree(classes)
+    classes.mkdir()
+    dex = work / "dex"
+    dex.mkdir(exist_ok=True)
+    for old in dex.glob("*.dex"):
+        old.unlink()
+    source = sorted((ROOT / "common/src").rglob("*.java")) + sorted((ROOT / name / "src").rglob("*.java"))
+    res = work / "resources.apk"
+    suffix = ".exe" if os.name == "nt" else ""
+    run(tools / ("aapt" + suffix), "package", "-f", "-M", ROOT / name / "AndroidManifest.xml", "-S",
+        ROOT / "common/res", "-A", ROOT / "third-party", "-I", sdk, "-F", res)
+    argfile = work / "sources.txt"
+    argfile.write_text("\n".join('"' + str(p).replace("\\", "/") + '"' for p in source), encoding="utf-8")
+    boot = str(sdk) + os.pathsep + str(tools / "core-lambda-stubs.jar")
+    run(javac, "-encoding", "UTF-8", "-source", "8", "-target", "8", "-bootclasspath", boot,
+        "-classpath", sdk, "-d", classes, "@" + str(argfile))
+    class_jar = work / "classes.jar"
+    with zipfile.ZipFile(class_jar, "w", zipfile.ZIP_DEFLATED) as archive:
+        for p in sorted(classes.rglob("*.class")):
+            archive.write(p, p.relative_to(classes).as_posix())
+    run(java, "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", min_api,
+        "--lib", sdk, "--release", "--output", dex, class_jar)
+    unsigned = work / "unsigned.apk"
+    shutil.copyfile(res, unsigned)
+    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as archive:
+        for p in sorted(dex.glob("*.dex")):
+            archive.write(p, p.name)
+    aligned = work / "aligned.apk"
+    run(tools / ("zipalign" + suffix), "-f", "4", unsigned, aligned)
+    if not keystore.is_file():
+        run(keytool, "-genkeypair", "-keystore", keystore, "-storepass", "nemesis-internet", "-keypass", "nemesis-internet",
+            "-alias", "internet", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Nemesis Internet Development")
+    out = work / ("NemesisInternetHU.apk" if name == "hu" else "NemesisInternetPhone.apk")
+    run(java, "-jar", tools / "lib/apksigner.jar", "sign", "--ks", keystore, "--ks-pass", "pass:nemesis-internet",
+        "--key-pass", "pass:nemesis-internet", "--ks-key-alias", "internet", "--min-sdk-version", min_api,
+        "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--out", out, aligned)
+    run(java, "-jar", tools / "lib/apksigner.jar", "verify", "--verbose", "--min-sdk-version", min_api, out)
+    run(tools / ("aapt" + suffix), "dump", "badging", out)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sdk", type=Path, default=Path(os.environ.get("ANDROID_HOME", r"C:\Program Files (x86)\Android\android-sdk")))
+    parser.add_argument("--jdk", type=Path, default=Path(os.environ.get("JAVA_HOME", r"C:\Program Files\Android\openjdk\jdk-21.0.13.1")))
+    parser.add_argument("--platform", default="android-36")
+    parser.add_argument("--build-tools", default="36.1.0")
+    args = parser.parse_args()
+    sdk = args.sdk / "platforms" / args.platform / "android.jar"
+    tools = args.sdk / "build-tools" / args.build_tools
+    suffix = ".exe" if os.name == "nt" else ""
+    java, javac, keytool = [args.jdk / "bin" / (name + suffix) for name in ("java", "javac", "keytool")]
+    BUILD.mkdir(exist_ok=True)
+    DIST.mkdir(exist_ok=True)
+    run(sys.executable, ROOT / "tools/generate_icon.py")
+    keystore = BUILD / "nemesis-internet.keystore"
+    hu = build_app("hu", 19, sdk, tools, java, javac, keystore, keytool)
+    phone = build_app("phone", 26, sdk, tools, java, javac, keystore, keytool)
+    app = ROOT / "package/app"
+    app.mkdir(exist_ok=True)
+    shutil.copyfile(hu, app / "NemesisInternetHU.apk")
+    shutil.copyfile(phone, DIST / f"Nemesis-Internet-Phone-{VERSION}.apk")
+    shutil.copyfile(ROOT / "third-party/Gnirehtet-LICENSE.txt", ROOT / "package/THIRD-PARTY-LICENSE.txt")
+    package = DIST / f"nemesis.internet-{VERSION}.zip"
+    run(sys.executable, ROOT / "tools/make_nemesis_package.py", ROOT / "package", "-o", package)
+    path = "packages/" + package.name
+    with zipfile.ZipFile(DIST / f"Nemesis-Internet-{VERSION}-USB.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("NEMESIS.data", f"[nemesis]\nversion=1.0\ntype=install\npath={path}\n")
+        archive.write(package, path)
+    print(f"Built signed artifacts in {DIST}")
+
+
+if __name__ == "__main__":
+    main()
