@@ -6,12 +6,18 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.companion.AssociationInfo;
+import android.companion.AssociationRequest;
+import android.companion.BluetoothDeviceFilter;
+import android.companion.CompanionDeviceManager;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.text.InputType;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -29,9 +35,11 @@ import java.util.List;
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private Ui ui;
-    private TextView status, detail, address, peer;
+    private TextView status, detail, address, peer, setupStatus;
     private EditText override;
-    private Button start, stop, autoCar;
+    private Button start, stop, autoCar, background;
+    private boolean setupInProgress, batteryForSetup, associationUiLaunched;
+    private static final int STARTUP_PERMISSIONS = 1, EXPORT_LOG = 2, BATTERY_REQUEST = 3, ASSOCIATION_REQUEST = 4, UNUSED_REQUEST = 5;
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -42,6 +50,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            setupInProgress = savedInstanceState.getBoolean("setupInProgress");
+            batteryForSetup = savedInstanceState.getBoolean("batteryForSetup");
+            associationUiLaunched = savedInstanceState.getBoolean("associationUiLaunched");
+        }
         ui = new Ui(this);
         LinearLayout root = ui.column();
         root.setBackgroundColor(ui.bg);
@@ -57,16 +70,19 @@ public final class MainActivity extends Activity {
         detail = ui.text("", 16, ui.sub, false);
         state.addView(status); ui.gap(state, 8); state.addView(detail);
         ui.gap(state, 18);
-        start = ui.button("Enable automatic relay", true);
+        start = ui.button("Set up auto-connect", true);
         stop = ui.button("Disable", false);
         ui.actions(state, start, stop);
         ui.gap(state, 10);
         autoCar = ui.button("Automatic startup device", false);
         state.addView(autoCar); ui.gap(state, 8);
-        Button background = ui.button("Background settings", false);
+        background = ui.button("Battery optimization", false);
         state.addView(background);
         ui.gap(state, 8);
-        state.addView(ui.text("The enabled relay wakes when a paired Bluetooth device connects or the car's Wi-Fi becomes available. For strict battery management, allow background battery use.", 14, ui.sub, false));
+        setupStatus = ui.text("", 14, ui.sub, false);
+        state.addView(setupStatus);
+        ui.gap(state, 8);
+        state.addView(ui.text("Link your car once for automatic startup. The foreground relay ends when the Android Auto tunnel closes.", 14, ui.sub, false));
         content.addView(state); ui.gap(content, 16);
 
         LinearLayout pairing = ui.panel("WI-FI LINK");
@@ -95,34 +111,31 @@ public final class MainActivity extends Activity {
         setContentView(root);
 
         start.setOnClickListener(v -> {
-            String value = override.getText().toString().trim();
-            if (!value.isEmpty()) {
-                try { value = Routes.format(Routes.parse(value)); }
-                catch (IllegalArgumentException e) { Toast.makeText(this, "Enter a valid head unit IPv4 address", Toast.LENGTH_LONG).show(); return; }
-            }
-            Settings.get(this).edit().putString(Settings.PEER, value).putBoolean(Settings.ENABLED, true).apply();
-            requestStartupPermissions();
-            RelayService.start(this);
+            if (!saveOverride()) return;
+            if (!Settings.get(this).getBoolean(Settings.SETUP_COMPLETE, false)
+                    || !Settings.get(this).getBoolean(Settings.ENABLED, false)) beginSetup();
+            else RelayService.start(this, "Manual connection");
             update();
         });
-        stop.setOnClickListener(v -> RelayService.stop(this));
-        autoCar.setOnClickListener(v -> {
-            if (!bluetoothAllowed()) requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, 3);
-            else chooseAutoCar();
-        });
-        background.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + getPackageName()))));
+        stop.setOnClickListener(v -> { setupInProgress = false; RelayService.stop(this); update(); });
+        autoCar.setOnClickListener(v -> beginSetup());
+        background.setOnClickListener(v -> requestBatteryExemption(false));
         viewLog.setOnClickListener(v -> showLogs());
         exportLog.setOnClickListener(v -> {
             Intent document = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             document.addCategory(Intent.CATEGORY_OPENABLE);
             document.setType("text/plain");
             document.putExtra(Intent.EXTRA_TITLE, "YAWL-AA-Tunnel-Phone.log");
-            startActivityForResult(document, 2);
+            startActivityForResult(document, EXPORT_LOG);
         });
-        if (Settings.get(this).getBoolean(Settings.ENABLED, false)) {
-            if (!RelayService.running) RelayService.start(this);
-            if (!Settings.get(this).getBoolean("startup_permissions_prompted", false)) requestStartupPermissions();
+        if (!Settings.get(this).getBoolean(Settings.SETUP_COMPLETE, false) && !setupInProgress) {
+            handler.post(this::beginSetup);
+        } else if (Settings.get(this).getBoolean(Settings.ENABLED, false) && !setupInProgress) {
+            if (PresenceSetup.restore(this)) {
+                RelayService.waitingStatus("Automatic relay enabled", "Waiting for the car to connect.", "", "");
+            } else if (!RelayService.running) {
+                RelayService.waitingStatus("Automatic relay enabled", "Waiting for the next Bluetooth connection.", "", "");
+            }
         }
         update();
     }
@@ -131,39 +144,179 @@ public final class MainActivity extends Activity {
         return Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void requestStartupPermissions() {
+    private boolean saveOverride() {
+        String value = override.getText().toString().trim();
+        if (!value.isEmpty()) {
+            try { value = Routes.format(Routes.parse(value)); }
+            catch (IllegalArgumentException e) {
+                Toast.makeText(this, "Enter a valid head unit IPv4 address", Toast.LENGTH_LONG).show();
+                return false;
+            }
+        }
+        Settings.get(this).edit().putString(Settings.PEER, value).apply();
+        return true;
+    }
+
+    private void beginSetup() {
+        if (setupInProgress || isFinishing()) return;
+        if (!saveOverride()) return;
+        setupInProgress = true;
         List<String> permissions = new ArrayList<>();
         if (!bluetoothAllowed()) permissions.add(Manifest.permission.BLUETOOTH_CONNECT);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             permissions.add(Manifest.permission.POST_NOTIFICATIONS);
-        Settings.get(this).edit().putBoolean("startup_permissions_prompted", true).apply();
-        if (!permissions.isEmpty()) requestPermissions(permissions.toArray(new String[0]), 1);
+        if (!permissions.isEmpty()) requestPermissions(permissions.toArray(new String[0]), STARTUP_PERMISSIONS);
+        else requestBatteryExemption(true);
+        update();
+    }
+
+    private boolean batteryUnrestricted() {
+        PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+        return power != null && power.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void requestBatteryExemption(boolean continuingSetup) {
+        if (batteryUnrestricted()) {
+            if (continuingSetup) requestUnusedAppExemption();
+            return;
+        }
+        batteryForSetup = continuingSetup;
+        try {
+            Intent request = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivityForResult(request, BATTERY_REQUEST);
+        } catch (RuntimeException e) {
+            Diagnostics.log(this, "Battery exemption prompt unavailable: " + e);
+            if (continuingSetup) requestUnusedAppExemption();
+            else startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    private void requestUnusedAppExemption() {
+        if (!setupInProgress || isFinishing()) return;
+        if (Build.VERSION.SDK_INT < 30 || getPackageManager().isAutoRevokeWhitelisted()) {
+            chooseAutoCar();
+            return;
+        }
+        String setting = Build.VERSION.SDK_INT >= 33 ? "Pause app activity if unused"
+                : Build.VERSION.SDK_INT >= 31 ? "Remove permissions and free up space" : "Remove permissions if app isn't used";
+        new AlertDialog.Builder(this).setTitle("Keep automatic startup available")
+                .setMessage("To keep the relay ready after months of inactivity, turn off “" + setting + "” in Android's app settings.")
+                .setPositiveButton("Open settings", (dialog, which) -> {
+                    String action = Build.VERSION.SDK_INT >= 31 ? android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                            : Intent.ACTION_AUTO_REVOKE_PERMISSIONS;
+                    try { startActivityForResult(new Intent(action, Uri.parse("package:" + getPackageName())), UNUSED_REQUEST); }
+                    catch (RuntimeException e) {
+                        Diagnostics.log(this, "Unused app settings unavailable: " + e);
+                        chooseAutoCar();
+                    }
+                }).setNegativeButton("Continue", (dialog, which) -> chooseAutoCar())
+                .setOnCancelListener(dialog -> chooseAutoCar()).show();
     }
 
     private void chooseAutoCar() {
+        if (!setupInProgress || isFinishing()) return;
         List<String> names = new ArrayList<>(), addresses = new ArrayList<>();
-        names.add("Any paired Bluetooth device"); addresses.add("");
-        try {
-            BluetoothManager manager = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-            if (adapter != null) for (BluetoothDevice device : adapter.getBondedDevices()) {
-                String name = device.getName();
-                names.add(name == null ? device.getAddress() : name);
-                addresses.add(device.getAddress());
-            }
-        } catch (RuntimeException e) { Diagnostics.log(this, "Could not enumerate paired devices: " + e); }
-        int selected = Math.max(0, addresses.indexOf(Settings.get(this).getString(Settings.AUTO_CAR, "")));
-        new AlertDialog.Builder(this).setTitle("Wake relay when this device connects")
+        if (bluetoothAllowed()) {
+            try {
+                BluetoothManager manager = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+                if (adapter != null) for (BluetoothDevice device : adapter.getBondedDevices()) {
+                    String name = device.getName();
+                    names.add(name == null ? device.getAddress() : name);
+                    addresses.add(device.getAddress());
+                }
+            } catch (RuntimeException e) { Diagnostics.log(this, "Could not enumerate paired devices: " + e); }
+        }
+        names.add("Any paired device (Bluetooth fallback)"); addresses.add("");
+        String current = Settings.get(this).getString(Settings.AUTO_CAR, "");
+        int selected = current.isEmpty() && addresses.size() > 1 ? -1 : addresses.indexOf(current);
+        String title = PresenceSetup.supported(this) ? "Link your car for automatic startup" : "Wake relay when this device connects";
+        new AlertDialog.Builder(this).setTitle(title)
                 .setSingleChoiceItems(names.toArray(new String[0]), selected, (dialog, which) -> {
-                    Settings.get(this).edit().putString(Settings.AUTO_CAR, addresses.get(which)).apply();
-                    dialog.dismiss(); update();
-                }).setNegativeButton("Cancel", null).show();
+                    dialog.dismiss(); selectCar(addresses.get(which));
+                }).setNegativeButton("Later", (dialog, which) -> cancelSetup())
+                .setOnCancelListener(dialog -> cancelSetup()).show();
+    }
+
+    private void selectCar(String address) {
+        PresenceSetup.stop(this);
+        Settings.get(this).edit().putString(Settings.AUTO_CAR, address)
+                .putBoolean(Settings.AUTO_CAR_CONNECTED, false).apply();
+        if (address.isEmpty() || !PresenceSetup.supported(this) || PresenceSetup.associated(this, address)) {
+            finishSetup(); return;
+        }
+        CompanionDeviceManager manager = getSystemService(CompanionDeviceManager.class);
+        AssociationRequest request = new AssociationRequest.Builder().setSingleDevice(true)
+                .addDeviceFilter(new BluetoothDeviceFilter.Builder().setAddress(address).build()).build();
+        associationUiLaunched = false;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) associateModern(manager, request);
+            else manager.associate(request, new CompanionDeviceManager.Callback() {
+                @Override public void onDeviceFound(IntentSender sender) { showAssociation(sender); }
+                @Override public void onFailure(CharSequence error) { associationFailed(error); }
+            }, handler);
+        } catch (RuntimeException e) { associationFailed(e.toString()); }
+    }
+
+    private void associateModern(CompanionDeviceManager manager, AssociationRequest request) {
+        manager.associate(request, getMainExecutor(), new CompanionDeviceManager.Callback() {
+            @Override public void onAssociationPending(IntentSender sender) { showAssociation(sender); }
+            @Override public void onAssociationCreated(AssociationInfo association) {
+                if (association.getDeviceMacAddress() != null && association.getDeviceMacAddress().toString()
+                        .equalsIgnoreCase(Settings.get(MainActivity.this).getString(Settings.AUTO_CAR, ""))) finishSetup();
+            }
+            @Override public void onFailure(CharSequence error) { associationFailed(error); }
+        });
+    }
+
+    private void showAssociation(IntentSender sender) {
+        if (!setupInProgress || associationUiLaunched || isFinishing()) return;
+        try {
+            associationUiLaunched = true;
+            startIntentSenderForResult(sender, ASSOCIATION_REQUEST, null, 0, 0, 0);
+        } catch (IntentSender.SendIntentException e) { associationFailed(e.toString()); }
+    }
+
+    private void associationFailed(CharSequence error) {
+        if (!setupInProgress) return;
+        Diagnostics.log(this, "Car association not established: " + error);
+        Toast.makeText(this, "Using Bluetooth startup fallback. You can link your car later.", Toast.LENGTH_LONG).show();
+        finishSetup();
+    }
+
+    private void finishSetup() {
+        if (!setupInProgress) return;
+        setupInProgress = false;
+        associationUiLaunched = false;
+        Settings.get(this).edit().putBoolean(Settings.SETUP_COMPLETE, true)
+                .putBoolean(Settings.ENABLED, true).commit();
+        if (PresenceSetup.restore(this)) {
+            RelayService.endIdleFallback(this);
+            RelayService.waitingStatus("Automatic relay enabled", "Waiting for the car to connect.", "", "");
+        } else {
+            RelayService.start(this, "Automatic relay configured");
+        }
+        update();
+    }
+
+    private void cancelSetup() {
+        setupInProgress = false;
+        update();
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == 3 && bluetoothAllowed()) chooseAutoCar();
+        if (request == STARTUP_PERMISSIONS && setupInProgress) requestBatteryExemption(true);
         update();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("setupInProgress", setupInProgress);
+        state.putBoolean("batteryForSetup", batteryForSetup);
+        state.putBoolean("associationUiLaunched", associationUiLaunched);
+        super.onSaveInstanceState(state);
     }
 
     private void update() {
@@ -173,11 +326,21 @@ public final class MainActivity extends Activity {
         Ui.updateText(address, RelayService.wifiIp.isEmpty() ? "Waiting for Wi-Fi" : RelayService.wifiIp);
         Ui.updateText(peer, RelayService.headUnitIp.isEmpty() ? "Auto-detecting" : RelayService.headUnitIp);
         boolean enabled = Settings.get(this).getBoolean(Settings.ENABLED, false);
-        start.setText(enabled ? "Restart relay" : "Enable automatic relay");
-        start.setEnabled(!RelayService.running);
+        boolean configured = Settings.get(this).getBoolean(Settings.SETUP_COMPLETE, false);
+        start.setText(!configured || !enabled ? "Set up auto-connect" : "Connect now");
+        start.setEnabled(!setupInProgress && (!RelayService.running || !configured));
         stop.setEnabled(enabled || RelayService.running);
+        autoCar.setEnabled(!setupInProgress);
         autoCar.setText(bluetoothAllowed() ? "Automatic startup device" : "Allow Bluetooth automatic startup");
-        override.setEnabled(!RelayService.running);
+        boolean unrestricted = batteryUnrestricted();
+        background.setText(unrestricted ? "Battery optimization off" : "Allow unrestricted battery use");
+        background.setEnabled(!unrestricted && !setupInProgress);
+        String presence = Settings.get(this).getBoolean(Settings.PRESENCE_READY, false)
+                ? "Car linked for automatic startup" : "Bluetooth startup fallback";
+        setupStatus.setText((configured ? presence : "Setup required") + " • "
+                + (bluetoothAllowed() ? "Nearby devices allowed" : "Nearby devices needed") + " • "
+                + (unrestricted ? "Battery unrestricted" : "Battery optimization on"));
+        override.setEnabled(!RelayService.running && !setupInProgress);
     }
 
     private void showLogs() {
@@ -191,7 +354,23 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != 2 || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == BATTERY_REQUEST) {
+            if (batteryForSetup) { batteryForSetup = false; requestUnusedAppExemption(); }
+            update(); return;
+        }
+        if (request == UNUSED_REQUEST) {
+            chooseAutoCar();
+            return;
+        }
+        if (request == ASSOCIATION_REQUEST) {
+            associationUiLaunched = false;
+            if (setupInProgress) {
+                if (result == RESULT_OK || PresenceSetup.associated(this, Settings.get(this).getString(Settings.AUTO_CAR, ""))) finishSetup();
+                else associationFailed("User closed the association dialog");
+            }
+            return;
+        }
+        if (request != EXPORT_LOG || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         new Thread(() -> {
             String message;

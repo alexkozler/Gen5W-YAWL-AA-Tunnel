@@ -19,14 +19,16 @@ Part of the [YAWL](https://github.com/alexkozler/Gen5W-YAWL) family (Yet Another
 Upgrading from Gen5W AA Internet? Uninstall the previous `nemesis.internet` package on the HU and the old Nemesis Internet phone app first. YAWL AA Tunnel uses new package and app IDs. Enable the link again after reinstalling.
 
 1. Install the NEMESIS package and the companion APK.
-2. Open **YAWL AA Tunnel** on the phone and tap **Enable automatic relay** once. Allow its foreground notification and Bluetooth permission for automatic startup. You may select a paired car in **Automatic startup device**.
+2. Open **YAWL AA Tunnel** on the phone once and follow the setup prompts. Grant Nearby Devices and notification permissions, approve the battery optimization exemption, and turn off unused-app restrictions if prompted. Select your paired car. On Android 12 and newer, approve Android's companion-device association to enable system-managed automatic startup. The app enables automatic relay when setup is complete.
 3. Connect wireless Android Auto normally.
 4. Launch **YAWL AA Tunnel** on the head unit and tap **Enable link**.
 5. Use **Test internet** on the head unit to check connectivity.
 
 The relay and head unit service reconnect automatically. By default, the HU's internet tunnel is active only during wireless Android Auto projection. No additional pairing code or VPN permission prompt is required. The phone can continue using cellular data for its own apps.
 
-The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. The companion stays available when its screen is closed and resumes after device reboot. Its Bluetooth receiver wakes the enabled service when a paired device connects, and a short wake lock allows the AA Wi-Fi link time to become available. If the phone's battery manager interferes, use **Background settings** in the companion to adjust its app battery settings.
+The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start foreground discovery, which can remain active while the selected car is connected.
+
+Phone version 0.3.1 works with the 0.3.0 HU package. Open the updated phone app once to complete the new setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
 
 ## Architecture
 
