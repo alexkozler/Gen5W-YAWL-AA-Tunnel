@@ -2,6 +2,7 @@ package com.nemesis.internet.phone;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.Uri;
@@ -18,6 +19,7 @@ import android.widget.Toast;
 import com.nemesis.internet.Routes;
 import com.nemesis.internet.Settings;
 import com.nemesis.internet.Ui;
+import java.io.OutputStream;
 
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler();
@@ -75,6 +77,14 @@ public final class MainActivity extends Activity {
         ui.gap(pairing, 12);
         pairing.addView(ui.text("Connect wireless Android Auto and start the relay. The head unit connects automatically over the car's Wi-Fi. Your phone's other apps continue using their usual connection.", 15, ui.sub, false));
         content.addView(pairing);
+        ui.gap(content, 16);
+        LinearLayout diagnostics = ui.panel("DIAGNOSTICS");
+        Button viewLog = ui.button("View logs", false);
+        Button exportLog = ui.button("Export logs", false);
+        ui.actions(diagnostics, viewLog, exportLog);
+        ui.gap(diagnostics, 8);
+        diagnostics.addView(ui.text("Logs include Wi-Fi discovery, connection attempts, cellular availability and relay failures.", 15, ui.sub, false));
+        content.addView(diagnostics);
         setContentView(root);
 
         start.setOnClickListener(v -> {
@@ -93,6 +103,14 @@ public final class MainActivity extends Activity {
         stop.setOnClickListener(v -> RelayService.stop(this));
         background.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + getPackageName()))));
+        viewLog.setOnClickListener(v -> showLogs());
+        exportLog.setOnClickListener(v -> {
+            Intent document = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            document.addCategory(Intent.CATEGORY_OPENABLE);
+            document.setType("text/plain");
+            document.putExtra(Intent.EXTRA_TITLE, "Nemesis-Internet-Phone.log");
+            startActivityForResult(document, 2);
+        });
         if (Settings.get(this).getBoolean(Settings.ENABLED, false) && !RelayService.running) RelayService.start(this);
         update();
     }
@@ -106,6 +124,31 @@ public final class MainActivity extends Activity {
         start.setEnabled(!RelayService.running);
         stop.setEnabled(RelayService.running);
         override.setEnabled(!RelayService.running);
+    }
+
+    private void showLogs() {
+        String contents = Diagnostics.read(this);
+        TextView text = ui.text(contents.isEmpty() ? "No relay log entries yet." : contents, 13, ui.ink, false);
+        text.setTextIsSelectable(true);
+        text.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
+        ScrollView scroll = new ScrollView(this); scroll.addView(text);
+        new AlertDialog.Builder(this).setTitle("Relay log").setView(scroll).setPositiveButton("Close", null).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != 2 || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        new Thread(() -> {
+            String message;
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new java.io.IOException("Document unavailable");
+                Diagnostics.export(this, out);
+                message = "Relay log saved";
+            } catch (Exception e) { message = "Export failed: " + e.getMessage(); }
+            String resultText = message;
+            handler.post(() -> Toast.makeText(this, resultText, Toast.LENGTH_LONG).show());
+        }, "nemesis-log-export").start();
     }
 
     @Override protected void onResume() { super.onResume(); handler.post(refresh); }
