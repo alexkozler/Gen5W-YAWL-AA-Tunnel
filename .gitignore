@@ -1,3 +1,7 @@
 /build/
 /dist/
 /package/app/
+/package/bin/
+/package/NDK-NOTICE.txt
+/package/NDK-TOOLCHAIN-NOTICE.txt
+/__pycache__/

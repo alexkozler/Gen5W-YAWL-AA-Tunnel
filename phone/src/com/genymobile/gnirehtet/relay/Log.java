@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+// Modified for Gen5W AA Internet: allow warnings and errors to reach the local diagnostics log.
 package com.genymobile.gnirehtet.relay;
 
 import java.io.PrintStream;
@@ -38,6 +39,12 @@ public final class Log {
     }
 
     private static Level threshold = Level.INFO;
+    private static volatile java.util.function.Consumer<String> diagnosticSink;
+
+    public static void setDiagnosticSink(java.util.function.Consumer<String> sink) {
+        diagnosticSink = sink;
+        threshold = sink == null ? Level.INFO : Level.WARNING;
+    }
 
     private static final DateFormat FORMAT = new SimpleDateFormat("YYYY-MM-dd HH:mm:ss.SSS");
     private static final Date DATE = new Date();
@@ -90,6 +97,8 @@ public final class Log {
     private static void l(Level level, PrintStream stream, String tag, String message, Throwable e) {
         if (isEnabled(level)) {
             stream.println(format(level, tag, message));
+            java.util.function.Consumer<String> sink = diagnosticSink;
+            if (sink != null && level.ordinal() >= Level.WARNING.ordinal()) sink.accept(tag + ": " + message + (e == null ? "" : " (" + e + ")"));
             if (e != null) {
                 e.printStackTrace();
             }

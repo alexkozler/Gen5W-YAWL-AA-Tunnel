@@ -17,25 +17,30 @@ Share your Android phone's cellular connection with the stock Gen5W head unit ov
 1. Install the NEMESIS package and the companion APK.
 2. Open **Nemesis Internet** on the phone and tap **Start relay** once. Keep the relay enabled, and allow its foreground notification.
 3. Connect wireless Android Auto normally.
-4. Launch **Nemesis Internet** on the head unit and tap **Enable link**. Accept Android's one-time VPN permission prompt.
+4. Launch **Nemesis Internet** on the head unit and tap **Enable link**.
 5. Use **Test internet** on the head unit to check connectivity.
 
-The relay and head unit service reconnect automatically. By default, the HU's VPN is active only during wireless Android Auto projection. No additional pairing code is required. The phone can continue using cellular data for its own apps.
+The relay and head unit service reconnect automatically. By default, the HU's internet tunnel is active only during wireless Android Auto projection. No additional pairing code or VPN permission prompt is required. The phone can continue using cellular data for its own apps.
 
 The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. The companion stays available when its screen is closed and resumes after device reboot. If the phone's battery manager interferes, use **Background settings** in the companion to adjust its app battery settings.
 
 ## Architecture
 
-- A NEMESIS-managed service observes the active projection connection and starts the HU's Android `VpnService`.
-- The HU routes public IPv4 TCP and UDP traffic through a secondary connection on the projection Wi-Fi link. Local vehicle and projection subnets stay directly reachable.
-- The Android companion accepts connections from the detected Wi-Fi access point and binds relayed internet sockets to cellular.
-- Installation is a standard data-partition APK and service package, independent of the wireless projection package. The factory firmware remains untouched.
+- A NEMESIS-managed root service observes established Android Auto connections using socket tables and the stock projection process. The HU and phone can initiate the secondary Wi-Fi connection in either direction.
+- The HU establishes its own TUN device and temporary routing policy for public IPv4 TCP and UDP traffic. The service also configures KitKat's resolver and narrowly scoped firewall rules. Local vehicle and projection subnets use their existing routes.
+- The Android companion detects the Wi-Fi IP and access point using network information, interface addresses and DHCP data. Cellular sockets are explicitly bound to mobile data during a relay session.
+- Installation is a standard data-partition APK and service package, independent of the wireless projection package. A separate recovery process removes the package's runtime network changes when the service exits.
 
-This experimental version supports IPv4 TCP and UDP, including DNS. The head unit's stock VPN framework and the phone's access to the projection Wi-Fi network must support the relevant Android APIs.
+This experimental version supports IPv4 TCP and UDP, including DNS. The head unit requires a TUN-capable kernel and compatible KitKat networking commands. The phone needs access to the projection Wi-Fi interface.
+
+## Diagnostics
+
+- The HU records discovery, connection, routing, DNS and cleanup events in NEMESIS's `nemesis.internet/internet.log` service log. **View logs** displays the recent service output, and **Export to USB** saves a diagnostic report on a mounted USB drive.
+- The companion's **View logs** and **Export logs** controls provide local connection and network diagnostics.
 
 ## Build
 
-Requires Python 3, JDK 21, Android SDK platform 36, and Android SDK build tools 36.1.0.
+Requires Python 3, JDK 21, Android SDK platform 36, Android SDK build tools 36.1.0 and NDK 27.2.12479018.
 
 ```sh
 python build.py --sdk /path/to/android-sdk --jdk /path/to/jdk

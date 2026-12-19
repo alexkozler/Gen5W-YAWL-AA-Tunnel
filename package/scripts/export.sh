@@ -1,0 +1,44 @@
+#!/system/bin/sh
+export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
+base=/data/nemesis/apps/nemesis.internet
+logs=/data/nemesis/logs/nemesis.internet
+usb=
+# Only a mounted removable volume is accepted. Prefer its actual media_rw mount.
+while read -r device mountpoint filesystem rest; do
+    case "$mountpoint" in
+        /mnt/media_rw/usb[0-9]|/storage/usb[0-9])
+            if [ -d "$mountpoint" ] && [ -w "$mountpoint" ]; then
+                usb=$mountpoint
+                case "$mountpoint" in /mnt/media_rw/*) break ;; esac
+            fi ;;
+    esac
+done < /proc/mounts
+[ -n "$usb" ] || { echo 'No mounted writable USB drive detected.'; exit 1; }
+stamp=$(date +%Y%m%d_%H%M%S)
+report="$usb/NEMESIS-INTERNET-REPORT-$stamp-$$"
+mkdir "$report" || { echo 'Could not create the report on USB.'; exit 1; }
+for name in internet.log internet.log.1; do
+    [ ! -f "$logs/$name" ] || cat "$logs/$name" > "$report/$name"
+done
+[ ! -f "$base/runtime/status.txt" ] || cat "$base/runtime/status.txt" > "$report/status.txt"
+[ ! -f "$base/runtime/recovery.log" ] || cat "$base/runtime/recovery.log" > "$report/recovery.log"
+{
+    echo 'Nemesis Internet 0.2.0 network snapshot'
+    for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed; do
+        echo "$property=$(getprop "$property")"
+    done
+    echo '--- interfaces ---'; ip addr show
+    echo '--- routing rules ---'; ip rule show
+    echo '--- routes ---'; ip route show table all
+    echo '--- tunnel table ---'; ip route show table 197
+    echo '--- TCP sockets ---'; cat /proc/net/tcp
+    echo '--- IPv6 TCP sockets ---'; cat /proc/net/tcp6
+    echo '--- ARP peers ---'; cat /proc/net/arp
+    echo '--- firewall ---'; iptables -S
+    echo '--- resolver ---'; ndc resolver
+    echo '--- Android connectivity ---'; dumpsys connectivity
+    echo '--- TUN devices ---'; ls -l /dev/tun /dev/net/tun
+} > "$report/network.txt" 2>&1
+logcat -d -v time -t 1000 NemesisInternet:V ConnectivityService:V Netd:V Vpn:V '*:S' > "$report/logcat.txt" 2>&1
+sync
+echo "Saved $report"

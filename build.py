@@ -11,11 +11,22 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def run(*args):
     subprocess.run([str(a) for a in args], check=True)
+
+
+def build_native(ndk, target, out):
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    suffix = ".exe" if os.name == "nt" else ""
+    bin_dir = ndk / "toolchains/llvm/prebuilt" / host / "bin"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run(bin_dir / ("clang" + suffix), "--target=" + target, "-static", "-Os", "-fPIE",
+        "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+        ROOT / "native/internet.c", "-o", out)
+    run(bin_dir / ("llvm-strip" + suffix), "--strip-all", out)
 
 
 def build_app(name, min_api, sdk, tools, java, javac, keystore, keytool):
@@ -70,6 +81,8 @@ def main():
     parser.add_argument("--jdk", type=Path, default=Path(os.environ.get("JAVA_HOME", r"C:\Program Files\Android\openjdk\jdk-21.0.13.1")))
     parser.add_argument("--platform", default="android-36")
     parser.add_argument("--build-tools", default="36.1.0")
+    parser.add_argument("--ndk", type=Path, help="Android NDK directory (defaults to SDK/ndk/27.2.12479018)")
+    parser.add_argument("--keystore", type=Path, help="Existing development signing key; defaults to build/nemesis-internet.keystore")
     args = parser.parse_args()
     sdk = args.sdk / "platforms" / args.platform / "android.jar"
     tools = args.sdk / "build-tools" / args.build_tools
@@ -78,7 +91,13 @@ def main():
     BUILD.mkdir(exist_ok=True)
     DIST.mkdir(exist_ok=True)
     run(sys.executable, ROOT / "tools/generate_icon.py")
-    keystore = BUILD / "nemesis-internet.keystore"
+    keystore = args.keystore or BUILD / "nemesis-internet.keystore"
+    ndk = args.ndk or args.sdk / "ndk/27.2.12479018"
+    # Statically link the 32-bit ARM daemon. It only uses Linux socket/TUN/ioctl APIs.
+    build_native(ndk, "armv7a-linux-androideabi21", ROOT / "package/bin/nemesis-internet")
+    for source, destination in (("NOTICE", "NDK-NOTICE.txt"), ("NOTICE.toolchain", "NDK-TOOLCHAIN-NOTICE.txt")):
+        if (ndk / source).is_file():
+            shutil.copyfile(ndk / source, ROOT / "package" / destination)
     hu = build_app("hu", 19, sdk, tools, java, javac, keystore, keytool)
     phone = build_app("phone", 26, sdk, tools, java, javac, keystore, keytool)
     app = ROOT / "package/app"
