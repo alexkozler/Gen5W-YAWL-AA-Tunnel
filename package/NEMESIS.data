@@ -1,9 +1,9 @@
 [nemesis]
 version=1.2
 id=nemesis.internet
-name=Nemesis Internet
+name=NEMESIS Internet - AA Tunnel
 type=application,service
-package-version=0.2.0
+package-version=0.2.1
 short-desc="Cellular internet through the Android Auto Wi-Fi link"
 detailed-desc="Shares your Android phone's cellular connection over wireless Android Auto. Root-managed temporary routing, automatic Wi-Fi peer discovery and USB diagnostics. Requires the Nemesis Internet companion."
 os=any

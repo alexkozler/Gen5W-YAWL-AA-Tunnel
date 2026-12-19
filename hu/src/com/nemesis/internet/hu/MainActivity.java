@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
         ui = new Ui(this);
         LinearLayout root = ui.column();
         root.setBackgroundColor(ui.bg);
-        root.addView(ui.header("Internet link"));
+        root.addView(ui.compactHeader("NEMESIS Internet - AA Tunnel"));
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = new LinearLayout(this);

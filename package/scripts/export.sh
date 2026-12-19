@@ -23,21 +23,27 @@ done
 [ ! -f "$base/runtime/status.txt" ] || cat "$base/runtime/status.txt" > "$report/status.txt"
 [ ! -f "$base/runtime/recovery.log" ] || cat "$base/runtime/recovery.log" > "$report/recovery.log"
 {
-    echo 'Nemesis Internet 0.2.0 network snapshot'
-    for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed; do
+    echo 'Nemesis Internet 0.2.1 network snapshot'
+    for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed persist.service.adb.tcp.enable init.svc.iptrules; do
         echo "$property=$(getprop "$property")"
     done
+    echo '--- kernel ---'; uname -a
     echo '--- interfaces ---'; ip addr show
+    echo '--- reverse path filtering ---'; for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo "$f=$(cat "$f")"; done
     echo '--- routing rules ---'; ip rule show
     echo '--- routes ---'; ip route show table all
     echo '--- tunnel table ---'; ip route show table 197
+    echo '--- preserved stock table ---'; ip route show table 198
+    echo '--- main route view used by Manager ---'; cat /proc/net/route
+    echo '--- virtual default registration ---'; ls -l "$base/runtime/network-registered"
     echo '--- TCP sockets ---'; cat /proc/net/tcp
     echo '--- IPv6 TCP sockets ---'; cat /proc/net/tcp6
     echo '--- ARP peers ---'; cat /proc/net/arp
     echo '--- firewall ---'; iptables -S
+    echo '--- mangle firewall ---'; iptables -t mangle -S
     echo '--- resolver ---'; ndc resolver
     echo '--- Android connectivity ---'; dumpsys connectivity
-    echo '--- TUN devices ---'; ls -l /dev/tun /dev/net/tun
+    echo '--- TUN devices ---'; ls -l /dev/tun /dev/net/tun; cat /proc/misc
 } > "$report/network.txt" 2>&1
 logcat -d -v time -t 1000 NemesisInternet:V ConnectivityService:V Netd:V Vpn:V '*:S' > "$report/logcat.txt" 2>&1
 sync

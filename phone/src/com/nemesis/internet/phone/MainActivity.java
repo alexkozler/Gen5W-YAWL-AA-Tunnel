@@ -3,6 +3,9 @@ package com.nemesis.internet.phone;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.Uri;
@@ -20,13 +23,15 @@ import com.nemesis.internet.Routes;
 import com.nemesis.internet.Settings;
 import com.nemesis.internet.Ui;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private Ui ui;
     private TextView status, detail, address, peer;
     private EditText override;
-    private Button start, stop;
+    private Button start, stop, autoCar;
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -52,14 +57,16 @@ public final class MainActivity extends Activity {
         detail = ui.text("", 16, ui.sub, false);
         state.addView(status); ui.gap(state, 8); state.addView(detail);
         ui.gap(state, 18);
-        start = ui.button("Start relay", true);
-        stop = ui.button("Stop", false);
+        start = ui.button("Enable automatic relay", true);
+        stop = ui.button("Disable", false);
         ui.actions(state, start, stop);
         ui.gap(state, 10);
+        autoCar = ui.button("Automatic startup device", false);
+        state.addView(autoCar); ui.gap(state, 8);
         Button background = ui.button("Background settings", false);
         state.addView(background);
         ui.gap(state, 8);
-        state.addView(ui.text("The relay remains enabled after closing this screen. On phones with strict battery management, allow background battery use in app settings.", 14, ui.sub, false));
+        state.addView(ui.text("The enabled relay wakes when a paired Bluetooth device connects or the car's Wi-Fi becomes available. For strict battery management, allow background battery use.", 14, ui.sub, false));
         content.addView(state); ui.gap(content, 16);
 
         LinearLayout pairing = ui.panel("WI-FI LINK");
@@ -75,7 +82,7 @@ public final class MainActivity extends Activity {
         override = ui.field("Auto-detect access point", Settings.get(this).getString(Settings.PEER, ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         pairing.addView(override);
         ui.gap(pairing, 12);
-        pairing.addView(ui.text("Connect wireless Android Auto and start the relay. The head unit connects automatically over the car's Wi-Fi. Your phone's other apps continue using their usual connection.", 15, ui.sub, false));
+        pairing.addView(ui.text("Enable the relay once. Wireless Android Auto starts the local link whenever the car is ready. Your phone's other apps continue using their usual connection.", 15, ui.sub, false));
         content.addView(pairing);
         ui.gap(content, 16);
         LinearLayout diagnostics = ui.panel("DIAGNOSTICS");
@@ -94,13 +101,15 @@ public final class MainActivity extends Activity {
                 catch (IllegalArgumentException e) { Toast.makeText(this, "Enter a valid head unit IPv4 address", Toast.LENGTH_LONG).show(); return; }
             }
             Settings.get(this).edit().putString(Settings.PEER, value).putBoolean(Settings.ENABLED, true).apply();
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-            }
+            requestStartupPermissions();
             RelayService.start(this);
             update();
         });
         stop.setOnClickListener(v -> RelayService.stop(this));
+        autoCar.setOnClickListener(v -> {
+            if (!bluetoothAllowed()) requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, 3);
+            else chooseAutoCar();
+        });
         background.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + getPackageName()))));
         viewLog.setOnClickListener(v -> showLogs());
@@ -111,7 +120,49 @@ public final class MainActivity extends Activity {
             document.putExtra(Intent.EXTRA_TITLE, "Nemesis-Internet-Phone.log");
             startActivityForResult(document, 2);
         });
-        if (Settings.get(this).getBoolean(Settings.ENABLED, false) && !RelayService.running) RelayService.start(this);
+        if (Settings.get(this).getBoolean(Settings.ENABLED, false)) {
+            if (!RelayService.running) RelayService.start(this);
+            if (!Settings.get(this).getBoolean("startup_permissions_prompted", false)) requestStartupPermissions();
+        }
+        update();
+    }
+
+    private boolean bluetoothAllowed() {
+        return Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestStartupPermissions() {
+        List<String> permissions = new ArrayList<>();
+        if (!bluetoothAllowed()) permissions.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS);
+        Settings.get(this).edit().putBoolean("startup_permissions_prompted", true).apply();
+        if (!permissions.isEmpty()) requestPermissions(permissions.toArray(new String[0]), 1);
+    }
+
+    private void chooseAutoCar() {
+        List<String> names = new ArrayList<>(), addresses = new ArrayList<>();
+        names.add("Any paired Bluetooth device"); addresses.add("");
+        try {
+            BluetoothManager manager = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter != null) for (BluetoothDevice device : adapter.getBondedDevices()) {
+                String name = device.getName();
+                names.add(name == null ? device.getAddress() : name);
+                addresses.add(device.getAddress());
+            }
+        } catch (RuntimeException e) { Diagnostics.log(this, "Could not enumerate paired devices: " + e); }
+        int selected = Math.max(0, addresses.indexOf(Settings.get(this).getString(Settings.AUTO_CAR, "")));
+        new AlertDialog.Builder(this).setTitle("Wake relay when this device connects")
+                .setSingleChoiceItems(names.toArray(new String[0]), selected, (dialog, which) -> {
+                    Settings.get(this).edit().putString(Settings.AUTO_CAR, addresses.get(which)).apply();
+                    dialog.dismiss(); update();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == 3 && bluetoothAllowed()) chooseAutoCar();
         update();
     }
 
@@ -121,8 +172,11 @@ public final class MainActivity extends Activity {
         Ui.updateText(detail, RelayService.detail);
         Ui.updateText(address, RelayService.wifiIp.isEmpty() ? "Waiting for Wi-Fi" : RelayService.wifiIp);
         Ui.updateText(peer, RelayService.headUnitIp.isEmpty() ? "Auto-detecting" : RelayService.headUnitIp);
+        boolean enabled = Settings.get(this).getBoolean(Settings.ENABLED, false);
+        start.setText(enabled ? "Restart relay" : "Enable automatic relay");
         start.setEnabled(!RelayService.running);
-        stop.setEnabled(RelayService.running);
+        stop.setEnabled(enabled || RelayService.running);
+        autoCar.setText(bluetoothAllowed() ? "Automatic startup device" : "Allow Bluetooth automatic startup");
         override.setEnabled(!RelayService.running);
     }
 

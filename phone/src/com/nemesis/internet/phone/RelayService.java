@@ -30,6 +30,7 @@ import java.util.List;
 public final class RelayService extends Service {
     private static final String CHANNEL = "nemesis_internet";
     private static final String STOP = "com.nemesis.internet.phone.STOP";
+    private static final String WAKE_REASON = "wake_reason";
     static volatile String status = "Relay off";
     static volatile String detail = "Start sharing to inspect the Wi-Fi connection.";
     static volatile String wifiIp = "";
@@ -43,6 +44,17 @@ public final class RelayService extends Service {
     private volatile SocketChannel tunnel;
     private ConnectivityManager networks;
     private volatile boolean requestRegistered;
+    private boolean wifiCallbackRegistered;
+    private PowerManager.WakeLock discoveryWake;
+
+    private final ConnectivityManager.NetworkCallback wifiCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) {
+            if (active) wakeDiscovery("Wi-Fi network available", 45000);
+        }
+        @Override public void onLinkPropertiesChanged(Network network, android.net.LinkProperties properties) {
+            if (active && properties.getLinkAddresses().size() > 0) wakeDiscovery("Wi-Fi address changed", 45000);
+        }
+    };
 
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
@@ -56,7 +68,10 @@ public final class RelayService extends Service {
         }
     };
 
-    static void start(Context context) { context.startForegroundService(new Intent(context, RelayService.class)); }
+    static void start(Context context) { start(context, "App start"); }
+    static void start(Context context, String reason) {
+        context.startForegroundService(new Intent(context, RelayService.class).putExtra(WAKE_REASON, reason));
+    }
     static void stop(Context context) {
         Settings.get(context).edit().putBoolean(Settings.ENABLED, false).apply();
         context.stopService(new Intent(context, RelayService.class));
@@ -66,14 +81,43 @@ public final class RelayService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) { stop(this); return START_NOT_STICKY; }
         if (!Settings.get(this).getBoolean(Settings.ENABLED, false)) { stopSelf(); return START_NOT_STICKY; }
-        if (active) return START_STICKY;
+        String reason = intent == null ? "System restart" : intent.getStringExtra(WAKE_REASON);
+        if (active) {
+            if (reason != null) wakeDiscovery(reason, 90000);
+            return START_STICKY;
+        }
         startForeground(1, notification("Waiting for car Wi-Fi"));
         active = true; running = true;
         networks = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        wakeDiscovery(reason == null ? "Service restart" : reason, 90000);
+        try {
+            NetworkRequest wifi = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED).build();
+            networks.registerNetworkCallback(wifi, wifiCallback);
+            wifiCallbackRegistered = true;
+        } catch (RuntimeException e) { log("Wi-Fi wake callback unavailable: " + e); }
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(message -> log("Packet relay: " + message));
-        log("Relay 0.2.0 started; Android API " + android.os.Build.VERSION.SDK_INT);
+        log("Relay 0.2.1 started; Android API " + android.os.Build.VERSION.SDK_INT);
         new Thread(this::serve, "nemesis-relay").start();
         return START_STICKY;
+    }
+
+    private synchronized void wakeDiscovery(String reason, long duration) {
+        if (!active || connected) return;
+        PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+        if (power == null) return;
+        if (discoveryWake == null) {
+            discoveryWake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemesis.internet:discovery");
+            discoveryWake.setReferenceCounted(false);
+        }
+        // Bluetooth/AA startup may occur with the screen off. This short wake window
+        // allows the car's AP and local TCP handshake to come up without user interaction.
+        if (!discoveryWake.isHeld()) log("Automatic discovery wake: " + reason);
+        discoveryWake.acquire(duration);
+    }
+
+    private synchronized void releaseDiscoveryWake() {
+        if (discoveryWake != null && discoveryWake.isHeld()) discoveryWake.release();
     }
 
     private synchronized void requestCellular() {
@@ -225,6 +269,7 @@ public final class RelayService extends Service {
             wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemesis.internet:relay");
             wake.setReferenceCounted(false); wake.acquire();
             connected = true; established = true;
+            releaseDiscoveryWake();
             setStatus("Head unit connected", "Relaying cellular internet over Wi-Fi (" + direction + ").");
             RelaySession.run(client, new SocketBinder() {
                 @Override public void bind(Socket outbound) throws IOException { mobile.bindSocket(outbound); }
@@ -271,6 +316,11 @@ public final class RelayService extends Service {
     }
     @Override public void onDestroy() {
         active = false; running = false; connected = false;
+        if (wifiCallbackRegistered) {
+            try { networks.unregisterNetworkCallback(wifiCallback); } catch (IllegalArgumentException ignored) {}
+            wifiCallbackRegistered = false;
+        }
+        releaseDiscoveryWake();
         closeListener(); closeTunnel(); releaseCellular(); wifiIp = ""; headUnitIp = "";
         log("Relay stopped"); setStatus("Relay off", "Start sharing to inspect the Wi-Fi connection.");
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(null);

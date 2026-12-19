@@ -9,6 +9,7 @@ public final class Settings {
         return context.getSharedPreferences("internet_link", Context.MODE_PRIVATE);
     }
     public static final String ENABLED = "enabled";
+    public static final String AUTO_CAR = "auto_car_bluetooth";
     public static final String HOST = "phone_ip";
     public static final String PEER = "head_unit_ip";
     public static final String REQUIRE_AA = "require_aa";
