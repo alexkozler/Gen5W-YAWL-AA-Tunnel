@@ -1,4 +1,4 @@
-package com.nemesis.internet;
+package com.yawl.aatunnel;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -13,7 +13,7 @@ public final class Protocol {
     public static final int MTU = 16384;
     public static final int HEARTBEAT_MS = 5000;
     public static final int DEAD_MS = 25000;
-    private static final byte[] MAGIC = "NEMNET01".getBytes(Charset.forName("US-ASCII"));
+    private static final byte[] MAGIC = "YAWLAA01".getBytes(Charset.forName("US-ASCII"));
     private static final byte[] HEARTBEAT = new byte[20];
     static {
         HEARTBEAT[0] = 0x45;
@@ -24,7 +24,7 @@ public final class Protocol {
     private static void expectMagic(DataInputStream in) throws IOException {
         byte[] bytes = new byte[MAGIC.length];
         in.readFully(bytes);
-        if (!Arrays.equals(bytes, MAGIC)) throw new IOException("Unrecognized Nemesis link protocol");
+        if (!Arrays.equals(bytes, MAGIC)) throw new IOException("Unrecognized YAWL AA Tunnel protocol");
     }
     public static void connectClient(Socket socket) throws IOException {
         socket.setSoTimeout(5000);

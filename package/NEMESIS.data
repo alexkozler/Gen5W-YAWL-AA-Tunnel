@@ -1,21 +1,23 @@
 [nemesis]
 version=1.2
-id=nemesis.internet
-name=NEMESIS Internet - AA Tunnel
+id=yawl.aa.tunnel
+name=YAWL AA Tunnel
 type=application,service
-package-version=0.2.1
+package-version=0.3.0
+changelog="First YAWL-branded build of the AA Tunnel"
 short-desc="Cellular internet through the Android Auto Wi-Fi link"
-detailed-desc="Shares your Android phone's cellular connection over wireless Android Auto. Root-managed temporary routing, automatic Wi-Fi peer discovery and USB diagnostics. Requires the Nemesis Internet companion."
+detailed-desc="Shares your Android phone's cellular connection over wireless Android Auto. Root-managed temporary routing, automatic Wi-Fi peer discovery and USB diagnostics. Requires the YAWL AA Tunnel companion."
 os=any
 models=any
+depends=!nemesis.internet
 favicon=icon.png
 preuninstall=scripts/preuninstall.sh
 
 [app.0]
 kind=apk
-path=app/NemesisInternetHU.apk
-package=com.nemesis.internet.hu
-component=com.nemesis.internet.hu/.MainActivity
+path=app/YawlAATunnelHU.apk
+package=com.yawl.aatunnel.hu
+component=com.yawl.aatunnel.hu/.MainActivity
 uid=root
 
 [service.0]

@@ -7,13 +7,13 @@ shift 2
 state="$base/runtime"
 table=197
 priority=17690
-tun=ennaa0
+tun=enyawl0
 fallback=198
 fallback_priority=32765
 modem_priority=17689
-modem_guard=NEMAAI_MGR
-in_chain=NEMAAI_IN
-out_chain=NEMAAI_OUT
+modem_guard=YAWLAA_MGR
+in_chain=YAWLAA_IN
+out_chain=YAWLAA_OUT
 
 say() { echo "network: $*"; }
 run() {

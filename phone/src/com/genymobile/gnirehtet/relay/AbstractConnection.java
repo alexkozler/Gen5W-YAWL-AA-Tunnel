@@ -19,7 +19,7 @@
 package com.genymobile.gnirehtet.relay;
 
 import java.net.InetSocketAddress;
-import com.nemesis.internet.Routes;
+import com.yawl.aatunnel.Routes;
 
 public abstract class AbstractConnection implements Connection {
 
