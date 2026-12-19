@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
@@ -32,6 +34,7 @@
 #define MAX_PACKET 65535
 #define PATH_SIZE 512
 #define MAGIC "NEMNET01"
+#define TUN_NAME "ennaa0"
 
 static volatile sig_atomic_t stopping;
 static const char *base;
@@ -171,7 +174,7 @@ static size_t locals(Local out[MAX_LOCAL]) {
     if (ioctl(fd, SIOCGIFCONF, &conf) == 0) {
         for (size_t i = 0; i < (size_t)conf.ifc_len / sizeof(reqs[0]) && count < MAX_LOCAL; i++) {
             struct ifreq *r = &reqs[i], flags = *r, mask = *r;
-            if (r->ifr_addr.sa_family != AF_INET || !strncmp(r->ifr_name, "nemnet", 6)) continue;
+            if (r->ifr_addr.sa_family != AF_INET || !strcmp(r->ifr_name, TUN_NAME) || !strncmp(r->ifr_name, "nemnet", 6)) continue;
             if (ioctl(fd, SIOCGIFFLAGS, &flags) || !(flags.ifr_flags & IFF_UP) || (flags.ifr_flags & IFF_LOOPBACK)) continue;
             if (ioctl(fd, SIOCGIFNETMASK, &mask)) continue;
             Local *local = &out[count++];
@@ -265,7 +268,7 @@ static size_t gpm_inodes(unsigned long *out, size_t capacity) {
 
 static void add_peer(Peer peers[MAX_PEERS], size_t *count, const Local *local, uint32_t ip,
                      unsigned port, const char *reason, const Config *config) {
-    if (ip && !on_link(local, ip) && (!config->require_aa || port == 0)) return;
+    if (ip && !on_link(local, ip)) return;
     if (config->manual[0]) {
         struct in_addr manual;
         if (inet_pton(AF_INET, config->manual, &manual) != 1) return;
@@ -381,36 +384,53 @@ static int network(const char *action, const char **extra, size_t count) {
     return WIFEXITED(result) ? WEXITSTATUS(result) : -1;
 }
 
-static void firewall(const Peer *peer) {
+static bool firewall(const Peer *peer) {
     char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN], target[32];
     if (peer->ip) snprintf(target, sizeof(target), "%s/32", ip_text(peer->ip, phone));
     else {
         unsigned bits = 0; uint32_t mask = peer->local.mask;
         while (mask & 0x80000000U) { bits++; mask <<= 1; }
-        if (!bits || mask) return;
+        if (!bits || mask) return false;
         snprintf(target, sizeof(target), "%s/%u", ip_text(peer->local.ip & peer->local.mask, phone), bits);
     }
     const char *args[] = {peer->local.name, ip_text(peer->local.ip, local), target};
-    if (network("firewall", args, 3)) log_line("firewall allowance unavailable; attempting Wi-Fi transport anyway");
+    if (network("firewall", args, 3)) {
+        log_line("scoped firewall setup failed");
+        return false;
+    }
+    return true;
 }
 
-static int bound_socket(uint32_t local) {
+static int interface_socket(const Local *local) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
+    // The factory TCP ADB option assigns eth0 192.168.0.123, overlapping the AA AP.
+    // Bind both directions to the observed projection interface as well as its address.
+    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, local->name, strlen(local->name) + 1)) {
+        int saved = errno;
+        log_line("bind socket to interface %s failed: %s", local->name, strerror(saved));
+        close(fd); errno = saved; return -1;
+    }
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    return fd;
+}
+
+static int bound_socket(const Local *local) {
+    int fd = interface_socket(local);
+    if (fd < 0) return -1;
+    int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(local)};
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(local->ip)};
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) { int saved = errno; close(fd); errno = saved; return -1; }
     fcntl(fd, F_SETFL, O_NONBLOCK);
     return fd;
 }
 
-static int listener_socket(uint32_t local) {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+static int listener_socket(const Local *local) {
+    int fd = interface_socket(local);
     if (fd < 0) return -1;
-    int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(local)};
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(local->ip)};
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, 4)) {
         int saved = errno; close(fd); errno = saved; return -1;
     }
@@ -428,7 +448,7 @@ static int wait_fd(int fd, short events, int timeout) {
 }
 
 static int connect_phone(const Peer *peer) {
-    int fd = bound_socket(peer->local.ip);
+    int fd = bound_socket(&peer->local);
     if (fd < 0) return -1;
     struct sockaddr_in dest = {.sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(peer->ip)};
     if (connect(fd, (struct sockaddr *)&dest, sizeof(dest))) {
@@ -468,10 +488,17 @@ static int transport(Peer *peer) {
     char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN], detail[160];
     ip_text(peer->local.ip, local); if (peer->ip) ip_text(peer->ip, phone); else strcpy(phone, "auto-discovery");
     log_line("candidate %s on %s (%s), %s port=%u", phone, peer->local.name, local, peer->reason, peer->port);
-    firewall(peer);
-    int listener = listener_socket(peer->local.ip);
+    if (peer->ip) {
+        const char *args[] = {peer->local.name, local, phone};
+        network("peer-route", args, 3);
+    }
+    if (!firewall(peer)) {
+        state("Firewall setup failed", "Could not install the scoped relay rules. Retrying.", peer, false, 0, 0);
+        return -1;
+    }
+    int listener = listener_socket(&peer->local);
     if (listener < 0) log_line("listen %s:%d failed: %s", local, PORT, strerror(errno));
-    else log_line("listening on %s:%d for phone-initiated connection", local, PORT);
+    else log_line("listening on %s:%d bound to %s for phone-initiated connection", local, PORT, peer->local.name);
 
     long long end = now_ms() + 12000, next_outbound = 0, next_check = 0;
     int relay = -1;
@@ -491,7 +518,10 @@ static int transport(Peer *peer) {
                 if ((peer->ip && remote_ip == peer->ip) || (!peer->ip && on_link(&peer->local, remote_ip))) {
                     char actual[INET_ADDRSTRLEN]; log_line("phone initiated TCP connection from %s", ip_text(remote_ip, actual));
                     if (handshake(fd)) {
-                        if (!peer->ip) { peer->ip = remote_ip; network("cleanup", NULL, 0); firewall(peer); }
+                        if (!peer->ip) {
+                            peer->ip = remote_ip;
+                            if (network("cleanup", NULL, 0) || !firewall(peer)) { close(fd); break; }
+                        }
                         relay = fd; break;
                     }
                     log_line("incoming relay handshake failed: %s", strerror(errno));
@@ -521,30 +551,31 @@ static int transport(Peer *peer) {
 }
 
 static int create_tun(void) {
+    if (access("/sys/class/net/" TUN_NAME, F_OK) == 0) { errno = EEXIST; return -1; }
     int fd = open("/dev/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     struct ifreq ifr;
     memset(&ifr, 0, sizeof(ifr)); ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
-    strcpy(ifr.ifr_name, "nemnet0");
-    if (ioctl(fd, TUNSETIFF, &ifr) || strcmp(ifr.ifr_name, "nemnet0")) { int saved = errno; close(fd); errno = saved; return -1; }
+    strcpy(ifr.ifr_name, TUN_NAME);
+    if (ioctl(fd, TUNSETIFF, &ifr) || strcmp(ifr.ifr_name, TUN_NAME)) { int saved = errno; close(fd); errno = saved; return -1; }
     return fd;
 }
 
 static int activate(const Peer *peer) {
     Local list[MAX_LOCAL]; size_t n = locals(list);
-    char cidrs[MAX_LOCAL + 1][32]; const char *args[MAX_LOCAL + 1]; size_t count = 0;
+    char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN];
+    char cidrs[MAX_LOCAL][32]; const char *args[MAX_LOCAL + 3] = {peer->local.name,
+        ip_text(peer->local.ip, local), ip_text(peer->ip, phone)};
+    size_t count = 3;
     for (size_t i = 0; i < n; i++) {
         unsigned bits = 0; uint32_t mask = list[i].mask;
         while (mask & 0x80000000U) { bits++; mask <<= 1; }
         if (!bits || mask) continue;
         char ip[INET_ADDRSTRLEN];
-        snprintf(cidrs[count], sizeof(cidrs[count]), "%s/%u", ip_text(list[i].ip & list[i].mask, ip), bits);
-        args[count] = cidrs[count]; count++;
+        snprintf(cidrs[count - 3], sizeof(cidrs[0]), "%s/%u", ip_text(list[i].ip & list[i].mask, ip), bits);
+        args[count] = cidrs[count - 3]; count++;
     }
-    char phone[INET_ADDRSTRLEN];
-    snprintf(cidrs[count], sizeof(cidrs[count]), "%s/32", ip_text(peer->ip, phone));
-    args[count] = cidrs[count]; count++;
     return network("activate", args, count);
 }
 
@@ -555,9 +586,22 @@ static int packet_length(const unsigned char *p, size_t available) {
     return len;
 }
 
-static bool forwarded(const unsigned char *p, size_t available) {
+static bool forwarded(const unsigned char *p, size_t available, bool from_phone) {
+    static const unsigned char tunnel_ip[4] = {198, 18, 0, 1};
     int len = packet_length(p, available);
-    return len >= 20 && (size_t)len == available && (p[9] == 6 || p[9] == 17) && !(p[6] & 0x3f) && !p[7];
+    if (len < 20 || (size_t)len != available || (p[9] != 6 && p[9] != 17) || (p[6] & 0x3f) || p[7]) return false;
+    // The stock AP enables IP forwarding. Only accept replies addressed to this TUN,
+    // and only relay requests sourced from it, to keep stock vehicle interfaces isolated.
+    return !memcmp(p + (from_phone ? 16 : 12), tunnel_ip, sizeof(tunnel_ip));
+}
+
+static int monitor_routes(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct sockaddr_nl addr = {.nl_family = AF_NETLINK,
+            .nl_groups = RTMGRP_IPV4_ROUTE | RTMGRP_IPV4_RULE | RTMGRP_IPV4_IFADDR};
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) { close(fd); return -1; }
+    return fd;
 }
 
 static void forward_packets(int relay, int tun, const Peer *peer) {
@@ -565,12 +609,21 @@ static void forward_packets(int relay, int tun, const Peer *peer) {
     size_t received = 0, out_size = 0, out_offset = 0;
     uint64_t tx = 0, rx = 0;
     long long last_receive = now_ms(), last_heartbeat = last_receive, last_check = 0, last_report = 0, last_log = 0;
-    long long last_firewall = last_receive;
+    long long last_firewall = last_receive, last_registration = last_receive;
+    int route_events = monitor_routes();
+    int registration = network("register", NULL, 0);
+    bool route_changed = false;
     int missing = 0;
     const char *end_reason = "stopped";
     bool out_is_packet = false;
     while (!stopping) {
+        if (registration == 1) { end_reason = "virtual default cleanup failed"; break; }
         long long now = now_ms();
+        if ((route_changed && now - last_registration >= 1000) || now - last_registration >= (registration == 0 ? 20000 : 60000)) {
+            registration = network("register", NULL, 0);
+            last_registration = now_ms(); route_changed = false;
+            if (registration == 1) { end_reason = "virtual default cleanup failed"; break; }
+        }
         if (now - last_check >= 2000) {
             last_check = now;
             Config current = read_config();
@@ -581,7 +634,7 @@ static void forward_packets(int relay, int tun, const Peer *peer) {
         if (now - last_firewall >= 30000) {
             // Android or another projection package may refresh the stock firewall.
             // Reapply only this service's uniquely named, scoped rules.
-            firewall(peer);
+            if (!firewall(peer)) { end_reason = "scoped firewall refresh failed"; break; }
             last_firewall = now_ms();
         }
         if (now - last_receive >= 25000) { end_reason = "phone heartbeat timed out"; break; }
@@ -592,7 +645,7 @@ static void forward_packets(int relay, int tun, const Peer *peer) {
         int size = packet_length(inbound, received);
         if (size < 0) { end_reason = "invalid relay packet framing"; break; }
         while (size > 0 && received >= (size_t)size) {
-            if (forwarded(inbound, size)) {
+            if (forwarded(inbound, size, true)) {
                 ssize_t n = write(tun, inbound, size);
                 if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
                 if (n != size) { end_reason = "TUN downlink write failed"; goto finished; }
@@ -603,17 +656,24 @@ static void forward_packets(int relay, int tun, const Peer *peer) {
             if (size < 0) { end_reason = "invalid relay packet framing"; goto finished; }
         }
         if (now - last_report >= 1000) {
-            state("Phone link active", "Public IPv4 TCP/UDP traffic is routed through the phone.", peer, true, tx, rx);
+            state("Phone link active", registration == 0
+                    ? "Public IPv4 via the phone. Virtual default route available to NEMESIS Manager."
+                    : "Public IPv4 via the phone. Manager default route unavailable.", peer, true, tx, rx);
             last_report = now;
         }
         if (now - last_log >= 60000) { log_line("traffic sent=%llu received=%llu", (unsigned long long)tx, (unsigned long long)rx); last_log = now; }
-        struct pollfd endpoints[2] = {{relay, 0, 0}, {tun, 0, 0}};
+        struct pollfd endpoints[3] = {{relay, 0, 0}, {tun, 0, 0}, {route_events, POLLIN, 0}};
         if (received < sizeof(inbound)) endpoints[0].events |= POLLIN;
         if (out_size) endpoints[0].events |= POLLOUT;
         if (!out_size) endpoints[1].events |= POLLIN;
         if (size > 0 && received >= (size_t)size) endpoints[1].events |= POLLOUT;
-        int ready = poll(endpoints, 2, 250);
+        int ready = poll(endpoints, 3, 250);
         if (ready < 0) { if (errno == EINTR) continue; end_reason = "poll error"; break; }
+        if (endpoints[2].revents & (POLLIN | POLLERR)) {
+            unsigned char events[4096];
+            while (recv(route_events, events, sizeof(events), MSG_DONTWAIT) > 0) {}
+            route_changed = true;
+        }
         if (endpoints[0].revents & POLLIN) {
             ssize_t n = recv(relay, inbound + received, sizeof(inbound) - received, 0);
             if (n > 0) { received += (size_t)n; last_receive = now_ms(); }
@@ -628,24 +688,32 @@ static void forward_packets(int relay, int tun, const Peer *peer) {
         }
         if ((endpoints[1].revents & POLLIN) && !out_size) {
             ssize_t n = read(tun, outbound, sizeof(outbound));
-            if (n > 0 && forwarded(outbound, (size_t)n)) { out_size = (size_t)n; out_is_packet = true; out_offset = 0; }
+            if (n > 0 && forwarded(outbound, (size_t)n, false)) { out_size = (size_t)n; out_is_packet = true; out_offset = 0; }
             else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { end_reason = "TUN uplink closed"; break; }
         }
         if (endpoints[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { end_reason = "phone socket disconnected"; break; }
         if (endpoints[1].revents & (POLLERR | POLLHUP | POLLNVAL)) { end_reason = "TUN interface disconnected"; break; }
     }
 finished:
+    if (route_events >= 0) close(route_events);
     log_line("tunnel ended: %s; sent=%llu received=%llu", end_reason, (unsigned long long)tx, (unsigned long long)rx);
     state("Link disconnected", end_reason, peer, false, tx, rx);
 }
 
 static int run_daemon(void) {
     log_line("root service started uid=%d", getuid());
-    network("cleanup", NULL, 0);
+    bool clean = network("cleanup", NULL, 0) == 0;
     char last_detail[512] = "";
     long long last_notice = 0;
     bool preceding_enabled = false;
     while (!stopping) {
+        if (!clean) {
+            clean = network("cleanup", NULL, 0) == 0;
+            if (!clean) {
+                state("Recovering network state", "Retrying removal of the previous tunnel rules.", NULL, false, 0, 0);
+                pause_ms(3000); continue;
+            }
+        }
         Config config = read_config();
         if (!config.enabled) {
             if (preceding_enabled || !last_notice) log_line("disabled; waiting for GUI enable");
@@ -668,7 +736,11 @@ static int run_daemon(void) {
             Peer *peer = &peers[i];
             state("Connecting to phone", "Trying the local Wi-Fi relay in both directions.", peer, false, 0, 0);
             int relay = transport(peer);
-            if (relay < 0) { network("cleanup", NULL, 0); continue; }
+            if (relay < 0) {
+                clean = network("cleanup", NULL, 0) == 0;
+                if (!clean) break;
+                continue;
+            }
             log_line("relay handshake completed");
             int tun = create_tun();
             if (tun < 0) {
@@ -684,7 +756,8 @@ static int run_daemon(void) {
             network("routes-down", NULL, 0);
             if (tun >= 0) close(tun);
             close(relay);
-            network("cleanup", NULL, 0);
+            clean = network("cleanup", NULL, 0) == 0;
+            if (!clean) break;
             for (int j = 0; j < 10 && !stopping && read_config().enabled; j++) pause_ms(500);
         }
         pause_ms(1000);

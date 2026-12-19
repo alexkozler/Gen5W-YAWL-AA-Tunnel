@@ -57,6 +57,16 @@ public final class Ui {
         return header;
     }
 
+    public LinearLayout compactHeader(String name) {
+        LinearLayout header = column();
+        header.setPadding(dp(16), dp(6), dp(16), dp(6));
+        header.setBackground(shape(color("1d2326", "ffffff"), color("14191b", "e6ebed"), edge, 0));
+        TextView title = text(name, 20, ink, true);
+        title.setSingleLine(true);
+        header.addView(title);
+        return header;
+    }
+
     public TextView text(String value, int size, int color, boolean bold) {
         TextView text = new TextView(context);
         text.setText(value);

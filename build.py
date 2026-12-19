@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def run(*args):
