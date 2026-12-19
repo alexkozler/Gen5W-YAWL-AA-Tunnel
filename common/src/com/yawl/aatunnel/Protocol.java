@@ -33,11 +33,13 @@ public final class Protocol {
         out.write(MAGIC); out.flush(); expectMagic(in);
         socket.setSoTimeout(DEAD_MS);
     }
-    public static void acceptServer(Socket socket) throws IOException {
-        socket.setSoTimeout(5000);
-        DataInputStream in = new DataInputStream(socket.getInputStream());
+    public static void receiveClientHello(Socket socket) throws IOException {
+        socket.setSoTimeout(3000);
+        expectMagic(new DataInputStream(socket.getInputStream()));
+    }
+    public static void respondServerHello(Socket socket) throws IOException {
         DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-        expectMagic(in); out.write(MAGIC); out.flush();
+        out.write(MAGIC); out.flush();
         socket.setSoTimeout(0);
     }
     public static byte[] heartbeat() { return HEARTBEAT.clone(); }

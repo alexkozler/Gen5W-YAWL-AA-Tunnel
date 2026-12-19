@@ -13,35 +13,39 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import com.genymobile.gnirehtet.relay.RelaySession;
 import com.genymobile.gnirehtet.relay.SocketBinder;
 import com.yawl.aatunnel.Protocol;
 import com.yawl.aatunnel.Settings;
 import java.io.IOException;
 import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
-import java.util.List;
 
 /** Cellular relay. A phone can initiate the Wi-Fi socket or accept it from the HU. */
 public final class RelayService extends Service {
     private static final String CHANNEL = "yawl_aa_tunnel";
     private static final String STOP = "com.yawl.aatunnel.phone.STOP";
     private static final String WAKE_REASON = "wake_reason";
+    private static final String HANDOFF = "com.yawl.aatunnel.phone.HANDOFF";
+    private static final long IDLE_WINDOW_MS = 120000;
+    private static WifiRelayDiscovery.Link pending;
+    private static long pendingSince;
     static volatile String status = "Relay off";
     static volatile String detail = "Start sharing to inspect the Wi-Fi connection.";
     static volatile String wifiIp = "";
     static volatile String headUnitIp = "";
     static volatile boolean running;
     static volatile boolean connected;
+    private static volatile boolean managedForeground;
 
     private volatile boolean active;
     private volatile Network cellular;
-    private volatile ServerSocketChannel listener;
+    private volatile WifiRelayDiscovery discovery;
     private volatile SocketChannel tunnel;
+    private volatile long idleDeadline;
+    private boolean companionSession;
     private ConnectivityManager networks;
     private volatile boolean requestRegistered;
     private boolean wifiCallbackRegistered;
@@ -70,36 +74,105 @@ public final class RelayService extends Service {
 
     static void start(Context context) { start(context, "App start"); }
     static void start(Context context, String reason) {
-        context.startForegroundService(new Intent(context, RelayService.class).putExtra(WAKE_REASON, reason));
+        try {
+            context.startForegroundService(new Intent(context, RelayService.class).putExtra(WAKE_REASON, reason));
+        } catch (RuntimeException e) { Diagnostics.log(context, "Relay automatic start failed (" + reason + "): " + e); }
     }
+
+    static synchronized boolean busy() {
+        if (pending != null && SystemClock.elapsedRealtime() - pendingSince > 10000) {
+            pending.close(); pending = null;
+        }
+        return running || pending != null;
+    }
+
+    static void offer(Context context, WifiRelayDiscovery.Link link) {
+        synchronized (RelayService.class) {
+            if (busy() || !Settings.get(context).getBoolean(Settings.ENABLED, false)) { link.close(); return; }
+            pending = link;
+            pendingSince = SystemClock.elapsedRealtime();
+        }
+        try {
+            context.startForegroundService(new Intent(context, RelayService.class).setAction(HANDOFF));
+        } catch (RuntimeException e) {
+            synchronized (RelayService.class) {
+                if (pending == link) { pending = null; link.close(); }
+            }
+            Diagnostics.log(context, "AA link foreground start failed: " + e);
+        }
+    }
+
+    private static synchronized WifiRelayDiscovery.Link takePending() {
+        WifiRelayDiscovery.Link link = pending;
+        pending = null;
+        return link;
+    }
+
     static void stop(Context context) {
         Settings.get(context).edit().putBoolean(Settings.ENABLED, false).apply();
+        PresenceSetup.stop(context);
+        WifiRelayDiscovery.Link abandoned = takePending();
+        if (abandoned != null) abandoned.close();
         context.stopService(new Intent(context, RelayService.class));
+        waitingStatus("Relay off", "Enable automatic relay to connect to the car.", "", "");
     }
+
+    static void endIdleFallback(Context context) {
+        if (running && !connected && !managedForeground) context.stopService(new Intent(context, RelayService.class));
+    }
+
+    static void waitingStatus(String title, String message, String local, String peer) {
+        if (running) return;
+        status = title; detail = message; wifiIp = local; headUnitIp = peer;
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) { stop(this); return START_NOT_STICKY; }
-        if (!Settings.get(this).getBoolean(Settings.ENABLED, false)) { stopSelf(); return START_NOT_STICKY; }
+        WifiRelayDiscovery.Link link = takePending();
+        if (!Settings.get(this).getBoolean(Settings.ENABLED, false)) {
+            if (link != null) link.close();
+            stopSelf(); return START_NOT_STICKY;
+        }
         String reason = intent == null ? "System restart" : intent.getStringExtra(WAKE_REASON);
         if (active) {
+            if (link != null) link.close();
+            idleDeadline = SystemClock.elapsedRealtime() + IDLE_WINDOW_MS;
             if (reason != null) wakeDiscovery(reason, 90000);
-            return START_STICKY;
+            return companionSession ? START_NOT_STICKY : START_STICKY;
         }
-        startForeground(1, notification("Waiting for car Wi-Fi"));
+        startForeground(1, notification(link != null ? "Connecting to head unit" : "Waiting for car Wi-Fi"));
+        // An expired handoff must not leave an always-on foreground service.
+        if (link == null && intent != null && HANDOFF.equals(intent.getAction())) {
+            stopSelf(); return START_NOT_STICKY;
+        }
         active = true; running = true;
+        companionSession = link != null;
+        managedForeground = companionSession;
+        idleDeadline = SystemClock.elapsedRealtime() + IDLE_WINDOW_MS;
         networks = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        wakeDiscovery(reason == null ? "Service restart" : reason, 90000);
-        try {
-            NetworkRequest wifi = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED).build();
-            networks.registerNetworkCallback(wifi, wifiCallback);
-            wifiCallbackRegistered = true;
-        } catch (RuntimeException e) { log("Wi-Fi wake callback unavailable: " + e); }
+        wakeDiscovery(link != null ? "Android Auto tunnel detected" : reason == null ? "Service restart" : reason, 90000);
+        if (!companionSession) {
+            try {
+                NetworkRequest wifi = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED).build();
+                networks.registerNetworkCallback(wifi, wifiCallback);
+                wifiCallbackRegistered = true;
+            } catch (RuntimeException e) { log("Wi-Fi wake callback unavailable: " + e); }
+        }
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(message -> log("Packet relay: " + message));
-        log("Relay 0.3.0 started; Android API " + android.os.Build.VERSION.SDK_INT);
-        new Thread(this::serve, "yawl-relay").start();
-        return START_STICKY;
+        log("Relay 0.3.1 started; Android API " + android.os.Build.VERSION.SDK_INT
+                + (companionSession ? " (companion handoff)" : " (Bluetooth/manual discovery)"));
+        new Thread(() -> {
+            try {
+                if (link != null) handle(link);
+                else serve();
+            } finally {
+                stopSelf();
+            }
+        }, "yawl-relay").start();
+        return companionSession ? START_NOT_STICKY : START_STICKY;
     }
 
     private synchronized void wakeDiscovery(String reason, long duration) {
@@ -147,123 +220,57 @@ public final class RelayService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, RelayService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(getApplicationInfo().icon).setContentTitle("YAWL AA Tunnel")
                 .setContentText(text).setOngoing(true).setContentIntent(open)
-                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
+                .addAction(new Notification.Action.Builder(null, "Disable auto-connect", stop).build()).build();
+    }
+
+    private boolean keepSearching() {
+        if (!active || !Settings.get(this).getBoolean(Settings.ENABLED, false)) return false;
+        // A paired car can restart AA without reconnecting Bluetooth. CDM provides
+        // a bound idle service on modern phones; otherwise retain a bounded search
+        // window or watch while the specifically selected car is still connected.
+        boolean carStillConnected = !Settings.get(this).getString(Settings.AUTO_CAR, "").isEmpty()
+                && Settings.get(this).getBoolean(Settings.AUTO_CAR_CONNECTED, false);
+        return SystemClock.elapsedRealtime() < idleDeadline || (carStillConnected && !PresenceSetup.managed(this));
     }
 
     private void serve() {
-        String previous = "";
-        long lastReport = 0;
-        while (active) {
-            try {
-                List<WifiCandidates.Endpoint> endpoints = WifiCandidates.find(this, networks);
-                StringBuilder summary = new StringBuilder();
-                for (WifiCandidates.Endpoint endpoint : endpoints) {
-                    if (summary.length() > 0) summary.append("; ");
-                    summary.append(endpoint.description());
+        try (WifiRelayDiscovery search = new WifiRelayDiscovery(this, (title, message, local, peer) -> {
+            wifiIp = local; headUnitIp = peer; setStatus(title, message);
+        })) {
+            discovery = search;
+            while (keepSearching()) {
+                WifiRelayDiscovery.Link link = search.await(this::keepSearching);
+                if (link == null) break;
+                boolean established = handle(link);
+                if (established) {
+                    if (PresenceSetup.managed(this)) break;
+                    idleDeadline = SystemClock.elapsedRealtime() + 30000;
                 }
-                String current = summary.length() == 0 ? "no usable Wi-Fi IPv4 address/gateway" : summary.toString();
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (!current.equals(previous) || now - lastReport >= 30000) {
-                    log("Discovery: " + current);
-                    log(WifiCandidates.inventory(this, networks));
-                    previous = current; lastReport = now;
-                }
-                if (endpoints.isEmpty()) {
-                    wifiIp = ""; headUnitIp = "";
-                    setStatus("Waiting for car Wi-Fi", "Android has not exposed a usable Wi-Fi address or access point. View logs for details.");
-                    pause(1500); continue;
-                }
-                for (WifiCandidates.Endpoint endpoint : endpoints) {
-                    if (!active || !WifiCandidates.stillPresent(this, networks, endpoint)) continue;
-                    wifiIp = endpoint.local.getHostAddress();
-                    headUnitIp = endpoint.peers.get(0).getHostAddress();
-                    for (InetAddress peer : endpoint.peers) {
-                        if (!active) break;
-                        headUnitIp = peer.getHostAddress();
-                        setStatus("Connecting to head unit", "Trying " + wifiIp + " → " + headUnitIp + ":" + Protocol.PORT);
-                        SocketChannel client = connect(endpoint, peer);
-                        if (client != null && handle(client, endpoint, "phone initiated")) break;
-                    }
-                    if (!active) break;
-                    if (WifiCandidates.stillPresent(this, networks, endpoint)) listen(endpoint);
-                }
-            } catch (RuntimeException e) {
-                log("Discovery/relay error: " + e);
-                setStatus("Relay error", e.toString());
-            } finally { closeListener(); closeTunnel(); releaseCellular(); connected = false; }
-            if (active) pause(1000);
-        }
-    }
-
-    private SocketChannel connect(WifiCandidates.Endpoint endpoint, InetAddress peer) {
-        // A local-only network can be denied to ordinary applications. Try an explicit
-        // Network binding first, then a local-interface source bind when that fails.
-        int attempts = endpoint.network == null ? 1 : 2;
-        for (int attempt = 0; attempt < attempts && active; attempt++) {
-            SocketChannel client = null;
-            String mode = endpoint.network != null && attempt == 0 ? "Wi-Fi Network binding" : "local address binding";
-            try {
-                client = SocketChannel.open(); tunnel = client;
-                client.configureBlocking(true);
-                Socket socket = client.socket();
-                if (endpoint.network != null && attempt == 0) endpoint.network.bindSocket(socket);
-                socket.bind(new InetSocketAddress(endpoint.local, 0));
-                socket.connect(new InetSocketAddress(peer, Protocol.PORT), 1700);
-                log("Connected to HU " + peer.getHostAddress() + " using " + mode + ", local=" + socket.getLocalAddress());
-                return client;
-            } catch (IOException | RuntimeException e) {
-                log("Connect " + endpoint.local.getHostAddress() + " -> " + peer.getHostAddress() + " (" + mode + "): " + e);
-                if (client != null) try { client.close(); } catch (IOException ignored) {}
-                tunnel = null;
-                if (attempt + 1 == attempts) setStatus("Waiting for HU", peer.getHostAddress() + ": " + e.getMessage());
             }
-        }
-        return null;
+        } finally { discovery = null; }
+        log("Idle relay search finished; automatic startup remains enabled");
     }
 
-    private void listen(WifiCandidates.Endpoint endpoint) {
-        try {
-            ServerSocketChannel server = ServerSocketChannel.open(); listener = server;
-            server.socket().setReuseAddress(true);
-            server.socket().bind(new InetSocketAddress(endpoint.local, Protocol.PORT));
-            server.configureBlocking(false);
-            log("Listening for HU on " + endpoint.local.getHostAddress() + ":" + Protocol.PORT + " allowed=" + endpoint.peers);
-            setStatus("Waiting for head unit", "Listening on " + endpoint.local.getHostAddress() + ":" + Protocol.PORT);
-            long deadline = android.os.SystemClock.elapsedRealtime() + 7500;
-            while (active && WifiCandidates.stillPresent(this, networks, endpoint)
-                    && android.os.SystemClock.elapsedRealtime() < deadline) {
-                SocketChannel client = server.accept();
-                if (client == null) { pause(200); continue; }
-                tunnel = client; client.configureBlocking(true);
-                InetAddress remote = client.socket().getInetAddress();
-                boolean allowed = false;
-                for (InetAddress peer : endpoint.peers) if (sameIpv4(peer, remote)) allowed = true;
-                if (!allowed) {
-                    log("Rejected incoming peer " + remote.getHostAddress() + "; expected AP " + endpoint.peers);
-                    setStatus("Unexpected HU address", "Incoming peer " + remote.getHostAddress() + " differs from the detected AP. See logs.");
-                    closeTunnel(); continue;
-                }
-                headUnitIp = remote.getHostAddress();
-                log("Accepted HU connection from " + headUnitIp);
-                if (handle(client, endpoint, "HU initiated")) break;
-            }
-        } catch (IOException | RuntimeException e) { log("Listen on " + endpoint.local.getHostAddress() + " failed: " + e); }
-        finally { closeListener(); closeTunnel(); }
-    }
-
-    private boolean handle(SocketChannel client, WifiCandidates.Endpoint endpoint, String direction) {
+    private boolean handle(WifiRelayDiscovery.Link link) {
+        SocketChannel client = link.channel;
+        WifiCandidates.Endpoint endpoint = link.endpoint;
+        String direction = link.direction;
+        tunnel = client;
+        wifiIp = endpoint.local.getHostAddress();
+        headUnitIp = client.socket().getInetAddress().getHostAddress();
         PowerManager.WakeLock wake = null;
         boolean established = false;
         try {
             Socket socket = client.socket();
             socket.setTcpNoDelay(true); socket.setKeepAlive(true);
-            // A cellular request is needed only after a real HU TCP connection has arrived.
+            // Discovery has verified the HU's protocol hello. Request cellular only
+            // for this relay session, then complete the handshake.
             requestCellular();
             long deadline = android.os.SystemClock.elapsedRealtime() + 3500;
             while (active && cellular == null && android.os.SystemClock.elapsedRealtime() < deadline) pause(100);
             final Network mobile = cellular;
             if (mobile == null) throw new IOException("HU reached, but Android did not provide cellular data");
-            Protocol.acceptServer(socket);
+            Protocol.respondServerHello(socket);
             log("Relay handshake completed (" + direction + "), phone=" + socket.getLocalAddress() + ", HU=" + socket.getInetAddress());
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
             wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yawl.aa.tunnel:relay");
@@ -280,18 +287,9 @@ public final class RelayService extends Service {
             if (active) { log("Relay session (" + direction + ") failed: " + e); setStatus("Relay disconnected", e.getMessage()); }
         } finally {
             if (wake != null && wake.isHeld()) wake.release();
-            connected = false; closeTunnel(); releaseCellular();
+            connected = false; closeTunnel(); link.close(); releaseCellular();
         }
         return established;
-    }
-
-    private static boolean sameIpv4(InetAddress expected, InetAddress actual) {
-        if (expected.equals(actual)) return true;
-        byte[] a = actual.getAddress(), e = expected.getAddress();
-        if (a.length != 16 || e.length != 4 || a[10] != (byte)255 || a[11] != (byte)255) return false;
-        for (int i = 0; i < 10; i++) if (a[i] != 0) return false;
-        for (int i = 0; i < 4; i++) if (a[12+i] != e[i]) return false;
-        return true;
     }
 
     private void log(String message) { Diagnostics.log(this, message); }
@@ -306,24 +304,29 @@ public final class RelayService extends Service {
         }
     }
     private void pause(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); } }
-    private void closeListener() {
-        ServerSocketChannel value = listener; listener = null;
-        if (value != null) try { value.close(); } catch (IOException ignored) {}
-    }
     private void closeTunnel() {
         SocketChannel value = tunnel; tunnel = null;
         if (value != null) try { value.close(); } catch (IOException ignored) {}
     }
     @Override public void onDestroy() {
-        active = false; running = false; connected = false;
+        active = false; connected = false; managedForeground = false;
         if (wifiCallbackRegistered) {
             try { networks.unregisterNetworkCallback(wifiCallback); } catch (IllegalArgumentException ignored) {}
             wifiCallbackRegistered = false;
         }
         releaseDiscoveryWake();
-        closeListener(); closeTunnel(); releaseCellular(); wifiIp = ""; headUnitIp = "";
-        log("Relay stopped"); setStatus("Relay off", "Start sharing to inspect the Wi-Fi connection.");
+        WifiRelayDiscovery search = discovery;
+        if (search != null) search.close();
+        closeTunnel(); releaseCellular(); wifiIp = ""; headUnitIp = "";
+        log("Relay foreground service stopped");
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(null);
-        stopForeground(true); super.onDestroy();
+        stopForeground(true);
+        running = false;
+        if (Settings.get(this).getBoolean(Settings.ENABLED, false)) {
+            waitingStatus("Automatic relay enabled", "Waiting for the next Android Auto connection.", "", "");
+        } else {
+            waitingStatus("Relay off", "Enable automatic relay to connect to the car.", "", "");
+        }
+        super.onDestroy();
     }
 }

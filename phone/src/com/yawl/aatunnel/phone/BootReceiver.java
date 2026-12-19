@@ -7,10 +7,11 @@ import com.yawl.aatunnel.Settings;
 
 public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
-        if ((Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction()))
-                && Settings.get(context).getBoolean(Settings.ENABLED, false)) {
-            try { RelayService.start(context, "Boot or application update"); }
-            catch (RuntimeException e) { Diagnostics.log(context, "Boot automatic start failed: " + e); }
-        }
+        if (intent == null || !Settings.get(context).getBoolean(Settings.ENABLED, false)) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+            Settings.get(context).edit().putBoolean(Settings.AUTO_CAR_CONNECTED, false).apply();
+        } else if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
+        if (!PresenceSetup.restore(context)) RelayService.start(context, "Boot or application update");
     }
 }

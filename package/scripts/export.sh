@@ -23,7 +23,7 @@ done
 [ ! -f "$base/runtime/status.txt" ] || cat "$base/runtime/status.txt" > "$report/status.txt"
 [ ! -f "$base/runtime/recovery.log" ] || cat "$base/runtime/recovery.log" > "$report/recovery.log"
 {
-    echo 'YAWL AA Tunnel 0.3.0 network snapshot'
+    echo 'YAWL AA Tunnel 0.3.1 network snapshot'
     for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed persist.service.adb.tcp.enable init.svc.iptrules; do
         echo "$property=$(getprop "$property")"
     done
