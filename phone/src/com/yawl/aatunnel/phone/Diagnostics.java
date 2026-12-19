@@ -1,4 +1,4 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.content.Context;
 import android.util.Log;
@@ -14,7 +14,7 @@ import java.util.Locale;
 
 /** Persistent bounded local log; no packet payloads or credentials are recorded. */
 final class Diagnostics {
-    private static final String TAG = "NemesisRelay";
+    private static final String TAG = "YawlRelay";
     private static final long LIMIT = 512 * 1024;
     private Diagnostics() {}
 

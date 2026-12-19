@@ -1,9 +1,9 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import com.nemesis.internet.Settings;
+import com.yawl.aatunnel.Settings;
 
 public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {

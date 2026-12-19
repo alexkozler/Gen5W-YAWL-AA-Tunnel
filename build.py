@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 
 
 def run(*args):
@@ -64,11 +64,11 @@ def build_app(name, min_api, sdk, tools, java, javac, keystore, keytool):
     aligned = work / "aligned.apk"
     run(tools / ("zipalign" + suffix), "-f", "4", unsigned, aligned)
     if not keystore.is_file():
-        run(keytool, "-genkeypair", "-keystore", keystore, "-storepass", "nemesis-internet", "-keypass", "nemesis-internet",
-            "-alias", "internet", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Nemesis Internet Development")
-    out = work / ("NemesisInternetHU.apk" if name == "hu" else "NemesisInternetPhone.apk")
-    run(java, "-jar", tools / "lib/apksigner.jar", "sign", "--ks", keystore, "--ks-pass", "pass:nemesis-internet",
-        "--key-pass", "pass:nemesis-internet", "--ks-key-alias", "internet", "--min-sdk-version", min_api,
+        run(keytool, "-genkeypair", "-keystore", keystore, "-storepass", "yawl-aa-tunnel", "-keypass", "yawl-aa-tunnel",
+            "-alias", "aa-tunnel", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=YAWL AA Tunnel Development")
+    out = work / ("YawlAATunnelHU.apk" if name == "hu" else "YawlAATunnelPhone.apk")
+    run(java, "-jar", tools / "lib/apksigner.jar", "sign", "--ks", keystore, "--ks-pass", "pass:yawl-aa-tunnel",
+        "--key-pass", "pass:yawl-aa-tunnel", "--ks-key-alias", "aa-tunnel", "--min-sdk-version", min_api,
         "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--out", out, aligned)
     run(java, "-jar", tools / "lib/apksigner.jar", "verify", "--verbose", "--min-sdk-version", min_api, out)
     run(tools / ("aapt" + suffix), "dump", "badging", out)
@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--platform", default="android-36")
     parser.add_argument("--build-tools", default="36.1.0")
     parser.add_argument("--ndk", type=Path, help="Android NDK directory (defaults to SDK/ndk/27.2.12479018)")
-    parser.add_argument("--keystore", type=Path, help="Existing development signing key; defaults to build/nemesis-internet.keystore")
+    parser.add_argument("--keystore", type=Path, help="Existing development signing key; defaults to build/yawl-aa-tunnel.keystore")
     args = parser.parse_args()
     sdk = args.sdk / "platforms" / args.platform / "android.jar"
     tools = args.sdk / "build-tools" / args.build_tools
@@ -91,10 +91,10 @@ def main():
     BUILD.mkdir(exist_ok=True)
     DIST.mkdir(exist_ok=True)
     run(sys.executable, ROOT / "tools/generate_icon.py")
-    keystore = args.keystore or BUILD / "nemesis-internet.keystore"
+    keystore = args.keystore or BUILD / "yawl-aa-tunnel.keystore"
     ndk = args.ndk or args.sdk / "ndk/27.2.12479018"
     # Statically link the 32-bit ARM daemon. It only uses Linux socket/TUN/ioctl APIs.
-    build_native(ndk, "armv7a-linux-androideabi21", ROOT / "package/bin/nemesis-internet")
+    build_native(ndk, "armv7a-linux-androideabi21", ROOT / "package/bin/yawl-aa-tunnel")
     for source, destination in (("NOTICE", "NDK-NOTICE.txt"), ("NOTICE.toolchain", "NDK-TOOLCHAIN-NOTICE.txt")):
         if (ndk / source).is_file():
             shutil.copyfile(ndk / source, ROOT / "package" / destination)
@@ -102,13 +102,13 @@ def main():
     phone = build_app("phone", 26, sdk, tools, java, javac, keystore, keytool)
     app = ROOT / "package/app"
     app.mkdir(exist_ok=True)
-    shutil.copyfile(hu, app / "NemesisInternetHU.apk")
-    shutil.copyfile(phone, DIST / f"Nemesis-Internet-Phone-{VERSION}.apk")
+    shutil.copyfile(hu, app / "YawlAATunnelHU.apk")
+    shutil.copyfile(phone, DIST / f"YAWL-AA-Tunnel-Phone-{VERSION}.apk")
     shutil.copyfile(ROOT / "third-party/Gnirehtet-LICENSE.txt", ROOT / "package/THIRD-PARTY-LICENSE.txt")
-    package = DIST / f"nemesis.internet-{VERSION}.zip"
+    package = DIST / f"yawl.aa.tunnel-{VERSION}.zip"
     run(sys.executable, ROOT / "tools/make_nemesis_package.py", ROOT / "package", "-o", package)
     path = "packages/" + package.name
-    with zipfile.ZipFile(DIST / f"Nemesis-Internet-{VERSION}-USB.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(DIST / f"YAWL-AA-Tunnel-{VERSION}-USB.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("NEMESIS.data", f"[nemesis]\nversion=1.0\ntype=install\npath={path}\n")
         archive.write(package, path)
     print(f"Built signed artifacts in {DIST}")

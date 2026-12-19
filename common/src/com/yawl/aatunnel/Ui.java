@@ -1,4 +1,4 @@
-package com.nemesis.internet;
+package com.yawl.aatunnel;
 
 import android.content.Context;
 import android.content.res.Configuration;
@@ -50,7 +50,7 @@ public final class Ui {
         LinearLayout header = column();
         header.setPadding(dp(20), dp(13), dp(20), dp(12));
         header.setBackground(shape(color("1d2326", "ffffff"), color("14191b", "e6ebed"), edge, 0));
-        TextView brand = text("NEMESIS", 13, accent, true);
+        TextView brand = text("YAWL", 13, accent, true);
         header.addView(brand);
         TextView title = text(name, 25, ink, true);
         header.addView(title);

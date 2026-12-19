@@ -1,4 +1,4 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -15,8 +15,8 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import com.genymobile.gnirehtet.relay.RelaySession;
 import com.genymobile.gnirehtet.relay.SocketBinder;
-import com.nemesis.internet.Protocol;
-import com.nemesis.internet.Settings;
+import com.yawl.aatunnel.Protocol;
+import com.yawl.aatunnel.Settings;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -28,8 +28,8 @@ import java.util.List;
 
 /** Cellular relay. A phone can initiate the Wi-Fi socket or accept it from the HU. */
 public final class RelayService extends Service {
-    private static final String CHANNEL = "nemesis_internet";
-    private static final String STOP = "com.nemesis.internet.phone.STOP";
+    private static final String CHANNEL = "yawl_aa_tunnel";
+    private static final String STOP = "com.yawl.aatunnel.phone.STOP";
     private static final String WAKE_REASON = "wake_reason";
     static volatile String status = "Relay off";
     static volatile String detail = "Start sharing to inspect the Wi-Fi connection.";
@@ -97,8 +97,8 @@ public final class RelayService extends Service {
             wifiCallbackRegistered = true;
         } catch (RuntimeException e) { log("Wi-Fi wake callback unavailable: " + e); }
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(message -> log("Packet relay: " + message));
-        log("Relay 0.2.1 started; Android API " + android.os.Build.VERSION.SDK_INT);
-        new Thread(this::serve, "nemesis-relay").start();
+        log("Relay 0.3.0 started; Android API " + android.os.Build.VERSION.SDK_INT);
+        new Thread(this::serve, "yawl-relay").start();
         return START_STICKY;
     }
 
@@ -107,7 +107,7 @@ public final class RelayService extends Service {
         PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
         if (power == null) return;
         if (discoveryWake == null) {
-            discoveryWake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemesis.internet:discovery");
+            discoveryWake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yawl.aa.tunnel:discovery");
             discoveryWake.setReferenceCounted(false);
         }
         // Bluetooth/AA startup may occur with the screen off. This short wake window
@@ -145,7 +145,7 @@ public final class RelayService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Internet link", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, RelayService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL).setSmallIcon(getApplicationInfo().icon).setContentTitle("Nemesis Internet")
+        return new Notification.Builder(this, CHANNEL).setSmallIcon(getApplicationInfo().icon).setContentTitle("YAWL AA Tunnel")
                 .setContentText(text).setOngoing(true).setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
     }
@@ -266,7 +266,7 @@ public final class RelayService extends Service {
             Protocol.acceptServer(socket);
             log("Relay handshake completed (" + direction + "), phone=" + socket.getLocalAddress() + ", HU=" + socket.getInetAddress());
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
-            wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemesis.internet:relay");
+            wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yawl.aa.tunnel:relay");
             wake.setReferenceCounted(false); wake.acquire();
             connected = true; established = true;
             releaseDiscoveryWake();

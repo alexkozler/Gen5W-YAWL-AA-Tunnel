@@ -1,4 +1,4 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
@@ -10,8 +10,8 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
-import com.nemesis.internet.Routes;
-import com.nemesis.internet.Settings;
+import com.yawl.aatunnel.Routes;
+import com.yawl.aatunnel.Settings;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
@@ -61,7 +61,7 @@ final class WifiCandidates {
                             props, dhcp, override, "Android Wi-Fi network " + network, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
                 }
             }
-        } catch (RuntimeException e) { android.util.Log.w("NemesisRelay", "Android network enumeration unavailable", e); }
+        } catch (RuntimeException e) { android.util.Log.w("YawlRelay", "Android network enumeration unavailable", e); }
 
         // Enumerate the actual IPv4 interfaces too. A projection Network may be hidden from
         // ConnectivityManager, while the OS still exposes its Wi-Fi interface/address.
@@ -75,7 +75,7 @@ final class WifiCandidates {
                             null, dhcp, override, "interface fallback", false);
                 }
             }
-        } catch (Exception e) { android.util.Log.w("NemesisRelay", "Interface enumeration unavailable", e); }
+        } catch (Exception e) { android.util.Log.w("YawlRelay", "Interface enumeration unavailable", e); }
 
         // On older/modified Android devices the DHCP data can be accessible independently.
         if (dhcp != null && dhcp.ipAddress != 0) {

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 100 100" stroke-linejoin="round">
+  <title>YAWL AA Tunnel: the small sail is a two-way link</title>
+  <rect x="2" y="2" width="96" height="96" rx="21" fill="#27466F"/>
+  <path d="M56 9 C64 30 76 46 92 56 C81 58.5 69 59 56 58.5 Z" fill="#FFF3DC" stroke="#FFF3DC" stroke-width="2"/>
+  <path d="M12 27 H44 M34 17 L44 27 L34 37 M46 49 H14 M24 39 L14 49 L24 59" fill="none" stroke="#6DE0C6" stroke-width="6" stroke-linecap="round"/>
+  <path d="M8 66 C34 70.5 65 69.5 93 62 C89 78 78 87 64 87 H36 C22 87 12 79 8 66 Z" fill="#6DE0C6" stroke="#6DE0C6" stroke-width="2"/>
+</svg>

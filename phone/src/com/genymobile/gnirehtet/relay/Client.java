@@ -27,7 +27,7 @@ import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import com.nemesis.internet.Protocol;
+import com.yawl.aatunnel.Protocol;
 
 public class Client {
 

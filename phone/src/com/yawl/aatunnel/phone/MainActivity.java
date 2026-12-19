@@ -1,4 +1,4 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.Manifest;
 import android.app.Activity;
@@ -19,9 +19,9 @@ import android.widget.EditText;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import com.nemesis.internet.Routes;
-import com.nemesis.internet.Settings;
-import com.nemesis.internet.Ui;
+import com.yawl.aatunnel.Routes;
+import com.yawl.aatunnel.Settings;
+import com.yawl.aatunnel.Ui;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +45,7 @@ public final class MainActivity extends Activity {
         ui = new Ui(this);
         LinearLayout root = ui.column();
         root.setBackgroundColor(ui.bg);
-        root.addView(ui.header("Internet companion"));
+        root.addView(ui.header("AA Tunnel"));
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = ui.column();
@@ -117,7 +117,7 @@ public final class MainActivity extends Activity {
             Intent document = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             document.addCategory(Intent.CATEGORY_OPENABLE);
             document.setType("text/plain");
-            document.putExtra(Intent.EXTRA_TITLE, "Nemesis-Internet-Phone.log");
+            document.putExtra(Intent.EXTRA_TITLE, "YAWL-AA-Tunnel-Phone.log");
             startActivityForResult(document, 2);
         });
         if (Settings.get(this).getBoolean(Settings.ENABLED, false)) {
@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { message = "Export failed: " + e.getMessage(); }
             String resultText = message;
             handler.post(() -> Toast.makeText(this, resultText, Toast.LENGTH_LONG).show());
-        }, "nemesis-log-export").start();
+        }, "yawl-log-export").start();
     }
 
     @Override protected void onResume() { super.onResume(); handler.post(refresh); }

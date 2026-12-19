@@ -1,6 +1,6 @@
 package com.genymobile.gnirehtet.relay;
 
-import com.nemesis.internet.Protocol;
+import com.yawl.aatunnel.Protocol;
 import java.io.IOException;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;

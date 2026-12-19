@@ -1,4 +1,4 @@
-package com.nemesis.internet.phone;
+package com.yawl.aatunnel.phone;
 
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothDevice;
@@ -7,7 +7,7 @@ import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import com.nemesis.internet.Settings;
+import com.yawl.aatunnel.Settings;
 
 /** A system Bluetooth connection event can bring the enabled relay back when the app is closed. */
 public final class CarConnectedReceiver extends BroadcastReceiver {

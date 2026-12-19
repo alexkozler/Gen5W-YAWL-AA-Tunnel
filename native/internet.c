@@ -33,8 +33,8 @@
 #define MAX_PEERS 12
 #define MAX_PACKET 65535
 #define PATH_SIZE 512
-#define MAGIC "NEMNET01"
-#define TUN_NAME "ennaa0"
+#define MAGIC "YAWLAA01"
+#define TUN_NAME "enyawl0"
 
 static volatile sig_atomic_t stopping;
 static const char *base;
@@ -174,7 +174,7 @@ static size_t locals(Local out[MAX_LOCAL]) {
     if (ioctl(fd, SIOCGIFCONF, &conf) == 0) {
         for (size_t i = 0; i < (size_t)conf.ifc_len / sizeof(reqs[0]) && count < MAX_LOCAL; i++) {
             struct ifreq *r = &reqs[i], flags = *r, mask = *r;
-            if (r->ifr_addr.sa_family != AF_INET || !strcmp(r->ifr_name, TUN_NAME) || !strncmp(r->ifr_name, "nemnet", 6)) continue;
+            if (r->ifr_addr.sa_family != AF_INET || !strcmp(r->ifr_name, TUN_NAME)) continue;
             if (ioctl(fd, SIOCGIFFLAGS, &flags) || !(flags.ifr_flags & IFF_UP) || (flags.ifr_flags & IFF_LOOPBACK)) continue;
             if (ioctl(fd, SIOCGIFNETMASK, &mask)) continue;
             Local *local = &out[count++];

@@ -1,4 +1,4 @@
-package com.nemesis.internet.hu;
+package com.yawl.aatunnel.hu;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -13,9 +13,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import com.nemesis.internet.Routes;
-import com.nemesis.internet.Settings;
-import com.nemesis.internet.Ui;
+import com.yawl.aatunnel.Routes;
+import com.yawl.aatunnel.Settings;
+import com.yawl.aatunnel.Ui;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.BufferedReader;
@@ -29,8 +29,8 @@ import java.util.Map;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final String BASE = "/data/nemesis/apps/nemesis.internet";
-    private static final String LOG = "/data/nemesis/logs/nemesis.internet/internet.log";
+    private static final String BASE = "/data/nemesis/apps/yawl.aa.tunnel";
+    private static final String LOG = "/data/nemesis/logs/yawl.aa.tunnel/internet.log";
     private static final String DEFAULT_PORTS = "40515, 5277";
     private final Handler handler = new Handler();
     private Ui ui;
@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
         ui = new Ui(this);
         LinearLayout root = ui.column();
         root.setBackgroundColor(ui.bg);
-        root.addView(ui.compactHeader("NEMESIS Internet - AA Tunnel"));
+        root.addView(ui.compactHeader("YAWL AA Tunnel"));
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = new LinearLayout(this);
@@ -140,8 +140,8 @@ public final class MainActivity extends Activity {
                 .putBoolean(Settings.REQUIRE_AA, requireAa.isChecked()).putBoolean(Settings.ENABLED, true).commit();
         // If the package's watcher was stopped from Manager, re-arm it explicitly.
         new Thread(new Runnable() { @Override public void run() {
-            command("service", "start", "nemesis.internet/internet");
-        } }, "nemesis-enable").start();
+            command("service", "start", "yawl.aa.tunnel/internet");
+        } }, "yawl-enable").start();
         update();
     }
 
@@ -159,12 +159,12 @@ public final class MainActivity extends Activity {
                     connection.setInstanceFollowRedirects(false);
                     int code = connection.getResponseCode();
                     result = code == 204 ? "DNS and internet request succeeded." : "Internet endpoint returned HTTP " + code + ".";
-                } catch (Exception e) { result = "Internet check failed: " + e.getMessage(); android.util.Log.w("NemesisInternet", "Connectivity test", e); }
+                } catch (Exception e) { result = "Internet check failed: " + e.getMessage(); android.util.Log.w("YawlAATunnel", "Connectivity test", e); }
                 finally { if (connection != null) connection.disconnect(); }
                 final String message = result;
                 handler.post(new Runnable() { @Override public void run() { testing = false; testResult.setText(message); update(); } });
             }
-        }, "nemesis-internet-test").start();
+        }, "yawl-aa-tunnel-test").start();
     }
 
     private String bytes(long value) {
@@ -249,7 +249,7 @@ public final class MainActivity extends Activity {
         new Thread(new Runnable() { @Override public void run() {
             final String result = command("root", "-c", "/system/bin/sh " + BASE + "/scripts/export.sh");
             handler.post(new Runnable() { @Override public void run() { reportResult.setText(result); } });
-        } }, "nemesis-export").start();
+        } }, "yawl-export").start();
     }
     @Override protected void onResume() { super.onResume(); handler.post(refresh); }
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }

@@ -1,12 +1,12 @@
 #!/system/bin/sh
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
-base=/data/nemesis/apps/nemesis.internet
-prefs=/data/data/com.nemesis.internet.hu/shared_prefs/internet_link.xml
-echo 'Nemesis Internet 0.2.1: waiting for Android boot'
+base=/data/nemesis/apps/yawl.aa.tunnel
+prefs=/data/data/com.yawl.aatunnel.hu/shared_prefs/internet_link.xml
+echo 'YAWL AA Tunnel 0.3.0: waiting for Android boot'
 while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
-if [ ! -f "$base/bin/nemesis-internet" ]; then
-    echo 'Nemesis Internet: native daemon is missing'
+if [ ! -f "$base/bin/yawl-aa-tunnel" ]; then
+    echo 'YAWL AA Tunnel: native daemon is missing'
     exit 1
 fi
-chmod 0755 "$base/bin/nemesis-internet" || exit 1
-exec "$base/bin/nemesis-internet" --run "$base" "$prefs"
+chmod 0755 "$base/bin/yawl-aa-tunnel" || exit 1
+exec "$base/bin/yawl-aa-tunnel" --run "$base" "$prefs"
