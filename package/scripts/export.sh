@@ -23,11 +23,12 @@ done
 [ ! -f "$base/runtime/status.txt" ] || cat "$base/runtime/status.txt" > "$report/status.txt"
 [ ! -f "$base/runtime/recovery.log" ] || cat "$base/runtime/recovery.log" > "$report/recovery.log"
 {
-    echo 'YAWL AA Tunnel 0.3.1 network snapshot'
+    echo 'YAWL AA Tunnel 0.3.2 network snapshot'
     for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed persist.service.adb.tcp.enable init.svc.iptrules; do
         echo "$property=$(getprop "$property")"
     done
-    echo '--- kernel ---'; uname -a
+    echo '--- kernel ---'
+    if command -v uname >/dev/null 2>&1; then uname -a; else cat /proc/version; fi
     echo '--- interfaces ---'; ip addr show
     echo '--- reverse path filtering ---'; for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo "$f=$(cat "$f")"; done
     echo '--- routing rules ---'; ip rule show

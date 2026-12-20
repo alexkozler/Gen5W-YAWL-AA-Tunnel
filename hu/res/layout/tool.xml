@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A button beside the page's title -->
+<com.yawl.aatunnel.hu.Btn xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Btn.Small"
+    android:layout_marginLeft="12dp" />

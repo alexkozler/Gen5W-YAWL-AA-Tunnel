@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Day: the names are explained in values/colors.xml. -->
+<resources>
+    <color name="bg">#fff3f5f6</color>
+    <color name="rail">#ffe2e7e9</color>
+    <color name="line">#ffd0d8db</color>
+    <color name="ink">#ff172022</color>
+    <color name="sub">#ff56656a</color>
+    <color name="dim">#ff8a979c</color>
+    <color name="accent">#ff00849f</color>
+    <color name="brand">#ff4b6167</color>
+    <color name="section">#ff4b6167</color>
+    <color name="risk">#ffc93a2f</color>
+    <color name="warn">#ff9a6200</color>
+    <color name="warn_ground">#1f9a6200</color>
+    <color name="good">#ff1d7f45</color>
+    <color name="mark">#ff4f5e63</color>
+    <color name="track">#ffd0d9dc</color>
+    <color name="glow">#2900849f</color>
+    <color name="press">#1a000000</color>
+    <color name="bar_top">#ffffffff</color>
+    <color name="bar_bottom">#ffe6ebed</color>
+    <color name="bar_edge">#ffc3ccd0</color>
+    <color name="btn_top">#ffffffff</color>
+    <color name="btn_bottom">#ffe4e9eb</color>
+    <color name="btn_edge">#ffb3c0c5</color>
+    <color name="btn_light">#e6ffffff</color>
+    <color name="sunk_top">#ffd0d8db</color>
+    <color name="sunk_bottom">#ffdde3e6</color>
+    <color name="sunk_shade">#0d000000</color>
+    <color name="key_top">#ffffffff</color>
+    <color name="key_mid">#fffcfdfd</color>
+    <color name="key_low">#ffe4eaec</color>
+    <color name="key_foot">#ffb9c5ca</color>
+    <color name="log_bg">#ffffffff</color>
+    <color name="log_ink">#ff2a3438</color>
+    <!-- Under a night and a day name, as KitKat would else keep the first one it drew when the other comes. -->
+    <item type="drawable" name="title_bg">@drawable/title_shape</item>
+</resources>

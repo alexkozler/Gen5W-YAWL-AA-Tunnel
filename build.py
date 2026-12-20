@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 
 def run(*args):
@@ -43,8 +43,16 @@ def build_app(name, min_api, sdk, tools, java, javac, keystore, keytool):
     source = sorted((ROOT / "common/src").rglob("*.java")) + sorted((ROOT / name / "src").rglob("*.java"))
     res = work / "resources.apk"
     suffix = ".exe" if os.name == "nt" else ""
-    run(tools / ("aapt" + suffix), "package", "-f", "-M", ROOT / name / "AndroidManifest.xml", "-S",
-        ROOT / "common/res", "-A", ROOT / "third-party", "-I", sdk, "-F", res)
+    resources = ["-S", ROOT / "common/res"]
+    app_resources = ROOT / name / "res"
+    if app_resources.is_dir():
+        generated = work / "generated"
+        generated.mkdir(exist_ok=True)
+        resources = ["-S", app_resources, *resources, "--auto-add-overlay", "-J", generated]
+    run(tools / ("aapt" + suffix), "package", "-f", "-M", ROOT / name / "AndroidManifest.xml",
+        *resources, "-A", ROOT / "third-party", "-I", sdk, "-F", res)
+    if app_resources.is_dir():
+        source.extend(sorted(generated.rglob("R.java")))
     argfile = work / "sources.txt"
     argfile.write_text("\n".join('"' + str(p).replace("\\", "/") + '"' for p in source), encoding="utf-8")
     boot = str(sdk) + os.pathsep + str(tools / "core-lambda-stubs.jar")

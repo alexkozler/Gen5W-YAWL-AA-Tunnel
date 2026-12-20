@@ -4,7 +4,7 @@
 
 Part of the [YAWL](https://github.com/alexkozler/Gen5W-YAWL) family (Yet Another Wireless Library). Share your Android phone's cellular connection with the stock Gen5W head unit over the existing wireless Android Auto Wi-Fi link.
 
-**Experimental.** The original tunnel connected successfully on a Gen5W head unit. The rebranded build still needs vehicle validation. Intended for Android-based Gen5W head units running NEMESIS 1.17.4 and Android phones running Android 8.0 or newer.
+**Experimental.** The rebranded tunnel has connected successfully on a Gen5W head unit and has been recognized by NEMESIS Manager's network policy. Intended for Android-based Gen5W head units running NEMESIS 1.17.4 and Android phones running Android 8.0 or newer.
 
 ## Downloads
 
@@ -21,14 +21,16 @@ Upgrading from Gen5W AA Internet? Uninstall the previous `nemesis.internet` pack
 1. Install the NEMESIS package and the companion APK.
 2. Open **YAWL AA Tunnel** on the phone once and follow the setup prompts. Grant Nearby Devices and notification permissions, approve the battery optimization exemption, and turn off unused-app restrictions if prompted. Select your paired car. On Android 12 and newer, approve Android's companion-device association to enable system-managed automatic startup. The app enables automatic relay when setup is complete.
 3. Connect wireless Android Auto normally.
-4. Launch **YAWL AA Tunnel** on the head unit and tap **Enable link**.
+4. Launch **YAWL AA Tunnel** on the head unit and tap **Enable link** in Status.
 5. Use **Test internet** on the head unit to check connectivity.
 
 The relay and head unit service reconnect automatically. By default, the HU's internet tunnel is active only during wireless Android Auto projection. No additional pairing code or VPN permission prompt is required. The phone can continue using cellular data for its own apps.
 
 The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start foreground discovery, which can remain active while the selected car is connected.
 
-Phone version 0.3.1 works with the 0.3.0 HU package. Open the updated phone app once to complete the new setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
+Phone version 0.3.1 works with both the 0.3.0 and 0.3.2 HU packages. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
+
+The head unit app uses the same title bar, section navigation, day/night theme and settings controls as YAWL Wireless and YAWL EV.
 
 ## Architecture
 
@@ -41,7 +43,7 @@ This experimental version supports IPv4 TCP and UDP, including DNS. The head uni
 
 ## Diagnostics
 
-- The HU records discovery, connection, routing, DNS and cleanup events in NEMESIS's `yawl.aa.tunnel/internet.log` service log. **View logs** displays the recent service output, and **Export to USB** saves a diagnostic report on a mounted USB drive.
+- The HU records discovery, connection, routing, DNS and cleanup events in NEMESIS's `yawl.aa.tunnel/internet.log` service log. **Logs** displays the recent service output, and **Copy to USB** saves a diagnostic report on a mounted USB drive.
 - The companion's **View logs** and **Export logs** controls provide local connection and network diagnostics.
 
 ## Build
