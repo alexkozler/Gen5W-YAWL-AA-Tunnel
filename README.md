@@ -2,7 +2,7 @@
 
 <img src="icon.svg" width="96" alt="YAWL AA Tunnel icon">
 
-Yet Another Wireless Library. Share your Android phone's cellular connection with the stock Gen5W head unit over the existing wireless Android Auto Wi-Fi link.
+Yet Another Wireless Library Android Auto Tunnel. Share your Android phone's cellular connection with the stock Gen5W head unit over the existing wireless Android Auto Wi-Fi link.
 
 **Experimental.** The rebranded tunnel has connected successfully on a Gen5W head unit and has been recognized by NEMESIS Manager's network policy. Intended for Android-based Gen5W head units running NEMESIS 1.17.4 and Android phones running Android 8.0 or newer.
 
