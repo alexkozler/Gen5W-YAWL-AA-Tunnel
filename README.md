@@ -16,8 +16,6 @@ Yet Another Wireless Library. Share your Android phone's cellular connection wit
 
 ## Setup
 
-Upgrading from Gen5W AA Internet? Uninstall the previous `nemesis.internet` package on the HU and the old Nemesis Internet phone app first. YAWL AA Tunnel uses new package and app IDs. Enable the link again after reinstalling.
-
 1. Install the NEMESIS package and the companion APK.
 2. Open **YAWL AA Tunnel** on the phone once and follow the setup prompts. Grant Nearby Devices and notification permissions, approve the battery optimization exemption, and turn off unused-app restrictions if prompted. Select your paired car. On Android 12 and newer, approve Android's companion-device association to enable system-managed automatic startup. The app enables automatic relay when setup is complete.
 3. Connect wireless Android Auto normally.
