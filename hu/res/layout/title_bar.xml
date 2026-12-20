@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The name over the sections, then the page's title, its buttons, and close. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/title_bg"
+    android:layout_width="match_parent"
+    android:layout_height="64dp">
+    <TextView
+        android:id="@+id/brand"
+        android:gravity="center_vertical"
+        android:paddingLeft="@dimen/rail_pad"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:textColor="@color/brand"
+        android:textSize="@dimen/brand_text"
+        android:textStyle="bold"
+        android:drawablePadding="9dp"
+        android:layout_width="@dimen/rail_w"
+        android:layout_height="match_parent" />
+    <View
+        android:background="@color/line"
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:layout_marginBottom="1dp" />
+    <com.yawl.aatunnel.hu.Btn
+        android:id="@+id/btn_back"
+        style="@style/Btn.Icon"
+        android:contentDescription="@string/back"
+        android:visibility="gone"
+        android:layout_marginLeft="18dp" />
+    <TextView
+        android:id="@+id/title_bar_text"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:textColor="@color/ink"
+        android:textSize="26sp"
+        android:textStyle="bold"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+    <LinearLayout
+        android:id="@+id/title_bar_tools"
+        android:orientation="horizontal"
+        android:gravity="right|center_vertical"
+        android:layout_marginLeft="12dp"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1" />
+    <ImageView
+        android:id="@+id/btn_close"
+        android:contentDescription="@string/close"
+        android:scaleType="center"
+        android:layout_width="64dp"
+        android:layout_height="64dp" />
+</LinearLayout>

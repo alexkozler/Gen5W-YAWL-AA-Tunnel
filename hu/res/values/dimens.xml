@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 8-inch units (853dp wide), as the NEMESIS Manager. 10.25-inch ones: values-w1000dp. -->
+<resources>
+    <dimen name="rail_w">199dp</dimen>
+    <dimen name="rail_pad">20dp</dimen>
+    <dimen name="rail_text">20sp</dimen>
+    <dimen name="brand_text">18sp</dimen>
+    <dimen name="brand_icon">28dp</dimen>
+    <dimen name="page_pad">18dp</dimen>
+    <dimen name="gap">14dp</dimen>
+</resources>
