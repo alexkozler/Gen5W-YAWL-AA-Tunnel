@@ -2,7 +2,7 @@
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
 base=/data/nemesis/apps/yawl.aa.tunnel
 prefs=/data/data/com.yawl.aatunnel.hu/shared_prefs/internet_link.xml
-echo 'YAWL AA Tunnel 0.3.2: waiting for Android boot'
+echo 'YAWL AA Tunnel 0.3.3: waiting for Android boot'
 while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
 if [ ! -f "$base/bin/yawl-aa-tunnel" ]; then
     echo 'YAWL AA Tunnel: native daemon is missing'

@@ -26,7 +26,7 @@ The relay and head unit service reconnect automatically. By default, the HU's in
 
 The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start foreground discovery, which can remain active while the selected car is connected.
 
-Phone version 0.3.1 works with both the 0.3.0 and 0.3.2 HU packages. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
+Phone versions from 0.3.1 on work with HU packages 0.3.0 to 0.3.3. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
 
 ## Architecture
 
@@ -52,6 +52,34 @@ python build.py --sdk /path/to/android-sdk --jdk /path/to/jdk
 
 The build produces signed APKs and NEMESIS ZIP packages in `dist/`. A local development signing keystore is generated and reused in `build/`.
 
-## Attribution
+## License
 
-Based in part on [Gnirehtet](https://github.com/Genymobile/gnirehtet). Built for [NEMESIS](https://github.com/xwtk/hmg_nemesis), with the 1.18.0 color palette. See [third-party notices and licenses](third-party/NOTICE.md).
+YAWL AA Tunnel is copyright (C) 2026 Alex Kozler. It is free software under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0), and comes without any warranty. The packet relay in `phone/src/com/genymobile/gnirehtet/` comes from Gnirehtet and keeps its own license, the [Apache License 2.0](third-party/Gnirehtet-LICENSE.txt).
+
+## Credits
+
+YAWL AA Tunnel was made with other people's work open next to it. This is the whole list: what is in here, what taught us something, and what we only read. Exact versions of the included code are in the [third-party notices](third-party/NOTICE.md).
+
+### Code in YAWL AA Tunnel that came from others
+
+- **[Gnirehtet](https://github.com/Genymobile/gnirehtet)** by Genymobile (Apache-2.0): the phone's IPv4, TCP and UDP relay, modified to send over mobile data and to talk only to the head unit.
+- **[NEMESIS](https://github.com/xwtk/hmg_nemesis)** by xwtk, JacobPantuso and its contributors (AGPL-3.0): the platform it runs on, the package builder in `tools/`, the color palette, and NEMESIS Manager's interface code, which the head unit app uses by way of YAWL.
+- **[YAWL Wireless and YAWL EV](https://github.com/alexkozler/Gen5W-YAWL)** (AGPL-3.0): the head unit app's pages, lists, logs and keypad. YAWL has [credits of its own](https://github.com/alexkozler/Gen5W-YAWL#credits).
+- **Android NDK**: the root service is statically linked with it. Its notices are in the NEMESIS package.
+
+### Learned from
+
+Ideas and how the car behaves. No code was copied from these.
+
+| Project | License | What the tunnel owes it |
+|---|---|---|
+| [hmgapi-wireless-cp-aa](https://github.com/Open-HMG/hmgapi-wireless-cp-aa) (HMG-API) | AGPL-3.0 | how the car's projection Wi-Fi is laid out: interfaces, addresses and firewall chains |
+| [HMG-API](https://github.com/Open-HMG/HMG-API) | AGPL-3.0 | how its network rules are ordered and checked, so that the tunnel leaves them in place |
+| [DataProxy](https://github.com/Sir-MmD/dataproxy) | MIT | the idea of a phone app that sends another device's traffic out over mobile data |
+| [Android's own source](https://android.googlesource.com/platform/libcore/) (KitKat) | see its notices | how the head unit's Android version handles sockets |
+
+### Also read
+
+Looked at while choosing how to build it, nothing taken: [HevSocks5Tunnel](https://github.com/heiher/hev-socks5-tunnel) and [SocksTun](https://github.com/heiher/sockstun) (both MIT), and [Gen5W-BT-Bridge](https://github.com/alexkozler/Gen5W-BT-Bridge) (0BSD).
+
+Something missing or wrong? Open an issue and it gets fixed.
