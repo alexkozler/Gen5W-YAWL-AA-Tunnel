@@ -162,7 +162,7 @@ public final class RelayService extends Service {
             } catch (RuntimeException e) { log("Wi-Fi wake callback unavailable: " + e); }
         }
         com.genymobile.gnirehtet.relay.Log.setDiagnosticSink(message -> log("Packet relay: " + message));
-        log("Relay 0.3.2 started; Android API " + android.os.Build.VERSION.SDK_INT
+        log("Relay 0.3.3 started; Android API " + android.os.Build.VERSION.SDK_INT
                 + (companionSession ? " (companion handoff)" : " (Bluetooth/manual discovery)"));
         new Thread(() -> {
             try {

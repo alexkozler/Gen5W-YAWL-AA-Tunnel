@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 
 
 def run(*args):
@@ -113,6 +113,7 @@ def main():
     shutil.copyfile(hu, app / "YawlAATunnelHU.apk")
     shutil.copyfile(phone, DIST / f"YAWL-AA-Tunnel-Phone-{VERSION}.apk")
     shutil.copyfile(ROOT / "third-party/Gnirehtet-LICENSE.txt", ROOT / "package/THIRD-PARTY-LICENSE.txt")
+    shutil.copyfile(ROOT / "LICENSE", ROOT / "package/LICENSE")
     package = DIST / f"yawl.aa.tunnel-{VERSION}.zip"
     run(sys.executable, ROOT / "tools/make_nemesis_package.py", ROOT / "package", "-o", package)
     path = "packages/" + package.name
