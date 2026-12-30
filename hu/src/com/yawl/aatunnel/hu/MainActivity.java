@@ -3,7 +3,6 @@ package com.yawl.aatunnel.hu;
 import android.app.Activity;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Bundle;
-import android.os.Handler;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,25 +12,23 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.Map;
 
 /** The YAWL head unit window, with the title bar, sections and page used by Wireless and EV. */
 public final class MainActivity extends Activity {
     static final String BASE = "/data/nemesis/apps/yawl.aa.tunnel";
     static final String LOG = "/data/nemesis/logs/yawl.aa.tunnel/internet.log";
-    private final Handler handler = new Handler();
+    private final Daemon daemon = new Daemon(this::state);
+    /** What the service last said of the link. Empty: it is not running. */
+    Map<String, String> state = Collections.emptyMap();
+    private boolean resumed;
     private Page[] pages;
     private Page current;
     private LinearLayout rail, tools;
     private TextView title;
     private Btn back;
     private FrameLayout body;
-
-    private final Runnable refresh = new Runnable() {
-        @Override public void run() {
-            current.refresh();
-            handler.postDelayed(this, 1000);
-        }
-    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -53,8 +50,25 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < pages.length; i++) if (pages[i] == section(current)) out.putInt("page", i);
     }
 
-    @Override protected void onResume() { super.onResume(); handler.post(refresh); }
-    @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        daemon.open();
+        current.shown();
+        current.refresh();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        current.hidden();
+        daemon.close();
+        super.onPause();
+    }
+
+    private void state(Map<String, String> now) {
+        state = now;
+        current.refresh();
+    }
 
     @Override public void onBackPressed() {
         if (current.parent != null) show(current.parent);
@@ -115,6 +129,7 @@ public final class MainActivity extends Activity {
 
     private void show(Page p) {
         if (current != null && section(current) != section(p)) note(null);
+        if (current != null && resumed) current.hidden();
         current = p;
         for (int i = 0; i < pages.length; i++) {
             View item = rail.getChildAt(i);
@@ -139,6 +154,7 @@ public final class MainActivity extends Activity {
         if (page.getParent() != null) ((ViewGroup) page.getParent()).removeView(page);
         body.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (p.rows != null) p.rows.notifyDataSetChanged();
+        if (resumed) p.shown();
         p.refresh();
     }
 

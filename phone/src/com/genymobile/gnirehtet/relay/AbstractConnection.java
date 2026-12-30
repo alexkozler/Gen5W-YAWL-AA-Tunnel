@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Restrict forwarding to public IPv4 destinations and use caller-provided socket binding.
+// Modified for YAWL AA Tunnel: Restrict forwarding to public IPv4 destinations and use caller-provided socket binding.
 
 package com.genymobile.gnirehtet.relay;
 

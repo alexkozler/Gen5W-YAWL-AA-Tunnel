@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Bind outgoing sockets to the selected network and handle immediate connects.
+// Modified for YAWL AA Tunnel: Bind outgoing sockets to the selected network and handle immediate connects.
 
 package com.genymobile.gnirehtet.relay;
 

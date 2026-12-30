@@ -5,8 +5,8 @@ import android.view.View;
 import android.widget.LinearLayout;
 
 /**
- * One section of the app, or a page opened from one (parent): its view is made once, then read again when
- * shown and when the daemon says something changed.
+ * One section of the app, or a page opened from one (parent): its view is made once, then filled again when it
+ * comes on the screen and when the service says that something changed.
  */
 abstract class Page {
 	final MainActivity a;
@@ -29,8 +29,16 @@ abstract class Page {
 	void tools(LinearLayout bar) {
 	}
 
-	/** Asks the daemon again. */
+	/** Shows what is true now. */
 	void refresh() {
+	}
+
+	/** On the screen from now on. */
+	void shown() {
+	}
+
+	/** Off the screen: nothing of the page runs any more. */
+	void hidden() {
 	}
 
 	final View view() {

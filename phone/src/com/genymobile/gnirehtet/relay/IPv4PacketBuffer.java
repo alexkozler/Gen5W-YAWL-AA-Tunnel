@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Validate IPv4 packet framing before processing.
+// Modified for YAWL AA Tunnel: Validate IPv4 packet framing before processing.
 
 package com.genymobile.gnirehtet.relay;
 

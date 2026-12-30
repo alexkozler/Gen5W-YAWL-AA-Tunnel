@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: allow warnings and errors to reach the local diagnostics log.
+// Modified for YAWL AA Tunnel: allow warnings and errors to reach the local diagnostics log.
 package com.genymobile.gnirehtet.relay;
 
 import java.io.PrintStream;
@@ -46,7 +46,7 @@ public final class Log {
         threshold = sink == null ? Level.INFO : Level.WARNING;
     }
 
-    private static final DateFormat FORMAT = new SimpleDateFormat("YYYY-MM-dd HH:mm:ss.SSS");
+    private static final DateFormat FORMAT = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
     private static final Date DATE = new Date();
 
     private Log() {

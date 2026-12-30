@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified for YAWL AA Tunnel: Leave out what is not used.
+
 package com.genymobile.gnirehtet.relay;
 
 import java.net.InetAddress;
@@ -23,14 +25,6 @@ import java.net.UnknownHostException;
 public final class Net {
     private Net() {
         // not instantiable
-    }
-
-    public static InetAddress[] toInetAddresses(String... addresses) {
-        InetAddress[] result = new InetAddress[addresses.length];
-        for (int i = 0; i < result.length; ++i) {
-            result[i] = toInetAddress(addresses[i]);
-        }
-        return result;
     }
 
     public static InetAddress toInetAddress(String address) {

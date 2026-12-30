@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Use cellular socket binding, heartbeat frames, and explicit session closure.
+// Modified for YAWL AA Tunnel: Use cellular socket binding, heartbeat frames, and explicit session closure.
 
 package com.genymobile.gnirehtet.relay;
 
@@ -100,13 +100,19 @@ public class Client {
     public boolean isClosed() { return closed; }
     public long idleMillis(long now) { return (now - lastRead) / 1_000_000L; }
 
-    public void sendHeartbeat(long now) {
-        if (closed || mustSendId() || (now - lastHeartbeat) / 1_000_000L < Protocol.HEARTBEAT_MS) return;
-        byte[] heartbeat = Protocol.heartbeat();
-        if (networkToClient.remaining() < heartbeat.length) return;
-        networkToClient.readFrom(ByteBuffer.wrap(heartbeat));
+    /** Sends a heartbeat when one is due, and says how many ms there are until the next one. */
+    public long beat(long now) {
+        long left = Protocol.HEARTBEAT_MS - (now - lastHeartbeat) / 1_000_000L;
+        if (left > 0) return left;
         lastHeartbeat = now;
-        updateInterests();
+        router.cleanExpiredConnections();
+        byte[] heartbeat = Protocol.heartbeat();
+        // Without room for it there is traffic on its way, which does as well.
+        if (!mustSendId() && networkToClient.remaining() >= heartbeat.length) {
+            networkToClient.readFrom(ByteBuffer.wrap(heartbeat));
+            updateInterests();
+        }
+        return Protocol.HEARTBEAT_MS;
     }
 
     private void processReceive() {
@@ -243,9 +249,5 @@ public class Client {
                 return;
             }
         }
-    }
-
-    public void cleanExpiredConnections() {
-        router.cleanExpiredConnections();
     }
 }

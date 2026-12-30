@@ -3,14 +3,15 @@ version=1.2
 id=yawl.aa.tunnel
 name=YAWL AA Tunnel
 type=application,service
-package-version=0.3.3
-changelog="Now under the AGPL-3.0 license, works as before"
+package-version=0.3.4
+changelog="Reacts to events; no pauses, no stall after many lookups"
 short-desc="Cellular internet through the Android Auto Wi-Fi link"
 detailed-desc="Shares your Android phone's cellular connection over wireless Android Auto. Root-managed temporary routing, automatic Wi-Fi peer discovery and USB diagnostics. Requires the YAWL AA Tunnel companion."
 os=any
 models=any
 depends=!nemesis.internet
 favicon=icon.png
+postinstall=scripts/postinstall.sh
 preuninstall=scripts/preuninstall.sh
 
 [app.0]

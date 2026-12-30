@@ -20,10 +20,9 @@ mkdir "$report" || { echo 'Could not create the report on USB.'; exit 1; }
 for name in internet.log internet.log.1; do
     [ ! -f "$logs/$name" ] || cat "$logs/$name" > "$report/$name"
 done
-[ ! -f "$base/runtime/status.txt" ] || cat "$base/runtime/status.txt" > "$report/status.txt"
 [ ! -f "$base/runtime/recovery.log" ] || cat "$base/runtime/recovery.log" > "$report/recovery.log"
 {
-    echo 'YAWL AA Tunnel 0.3.3 network snapshot'
+    echo "YAWL AA Tunnel $("$base/bin/yawl-aa-tunnel" --version) network snapshot"
     for property in ro.board.platform ro.product.device ro.build.version.release ro.build.version.sdk ro.build.product ro.build.product2 sys.boot_completed persist.service.adb.tcp.enable init.svc.iptrules; do
         echo "$property=$(getprop "$property")"
     done

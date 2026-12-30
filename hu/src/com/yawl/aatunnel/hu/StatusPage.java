@@ -6,19 +6,22 @@ import android.view.View;
 import android.widget.LinearLayout;
 import com.yawl.aatunnel.Settings;
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.FileReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /** Live status, with the YAWL title-bar controls and one list row per fact. */
 final class StatusPage extends Page {
+    /** Nothing says that bytes went by, so the counters are read while they are on the screen and the link is up. */
+    private static final int COUNTERS_MS = 1000;
+    private static final String COUNTERS = "/sys/class/net/enyawl0/statistics/";
     private final Handler handler = new Handler();
+    private final Runnable count = this::refresh;
+    private boolean visible;
     private Btn toggle, test;
     private boolean connected, testing;
     private String testResult = "";
@@ -53,19 +56,23 @@ final class StatusPage extends Page {
             }
         }
         testResult = "";
+        Daemon.tell(Daemon.LOOK);
         refresh();
     }
 
+    @Override void shown() { visible = true; }
+    @Override void hidden() { visible = false; handler.removeCallbacks(count); }
+
     @Override void refresh() {
         boolean enabled = Settings.get(a).getBoolean(Settings.ENABLED, false);
-        Map<String, String> snapshot = readState();
+        Map<String, String> snapshot = a.state;
         connected = enabled && "1".equals(snapshot.get("connected"));
-        String status = enabled ? value(snapshot, "status", "Starting root service") : "Internet link off";
-        if (enabled && "Internet link off".equals(status)) status = "Starting root service";
-        String detail = enabled ? value(snapshot, "detail", "Waiting for NEMESIS service status. See Logs.")
+        String status = enabled ? value(snapshot, "status", "Service not running") : "Internet link off";
+        String detail = enabled ? value(snapshot, "detail", "NEMESIS starts it. See Logs if it stays like this.")
                 : "Enable the link to share the phone's cellular internet.";
         toggle.setText(enabled ? "Disable link" : "Enable link");
         toggle.look(enabled ? Btn.PLAIN : Btn.MAIN);
+        if (!connected) testResult = ""; // it was about a link that is over
         test.usable(connected && !testing);
         test.setText(testing ? "Checking…" : "Test internet");
 
@@ -78,9 +85,11 @@ final class StatusPage extends Page {
         out.add(Row.tall("Head unit Wi-Fi", "").value(value(snapshot, "local", "—"), 0));
         out.add(Row.tall("Phone Wi-Fi", "").value(value(snapshot, "phone", "—"), 0));
         out.add(Row.tall("Projection interface", "").value(value(snapshot, "interface", "—"), 0));
-        out.add(Row.tall("Tunnel traffic", "Sent " + bytes(number(snapshot.get("sent"))) + "  •  Received "
-                + bytes(number(snapshot.get("received")))));
+        if (connected) out.add(Row.tall("Tunnel traffic", "Sent " + bytes(counter("tx_bytes")) + "  •  Received "
+                + bytes(counter("rx_bytes"))));
         rows.show(out);
+        handler.removeCallbacks(count);
+        if (connected && visible) handler.postDelayed(count, COUNTERS_MS);
     }
 
     private void checkInternet() {
@@ -122,26 +131,16 @@ final class StatusPage extends Page {
         return String.format(Locale.US, "%.1f MiB", value / (1024.0 * 1024));
     }
 
-    private static Map<String, String> readState() {
-        Map<String, String> result = new HashMap<String, String>();
-        File state = new File(MainActivity.BASE + "/runtime/status.txt");
-        if (System.currentTimeMillis() - state.lastModified() > 35000) return result;
-        try (BufferedReader reader = new BufferedReader(new FileReader(state))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                int equal = line.indexOf('=');
-                if (equal > 0) result.put(line.substring(0, equal), line.substring(equal + 1));
-            }
-        } catch (Exception ignored) {}
-        return result;
+    private static long counter(String name) {
+        try (BufferedReader reader = new BufferedReader(new FileReader(COUNTERS + name))) {
+            return Long.parseLong(reader.readLine());
+        } catch (Exception e) {
+            return 0; // the link ended just now
+        }
     }
 
     private static String value(Map<String, String> map, String key, String fallback) {
         String text = map.get(key);
         return text == null || text.isEmpty() ? fallback : text;
-    }
-
-    private static long number(String value) {
-        try { return Long.parseLong(value); } catch (Exception ignored) { return 0; }
     }
 }

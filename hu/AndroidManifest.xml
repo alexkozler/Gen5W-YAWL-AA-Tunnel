@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.yawl.aatunnel.hu"
-    android:versionCode="7" android:versionName="0.3.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.yawl.aatunnel.hu">
     <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,5 +12,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The car's own Android Auto says when a session starts and ends. -->
+        <receiver android:name=".AndroidAutoReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.telechips.android.gpm.set" />
+                <action android:name="com.telechips.android.gpm.finish" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

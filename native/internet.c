@@ -1,3 +1,11 @@
+/*
+ * YAWL AA Tunnel's root service: internet for the head unit over the phone's Android Auto Wi-Fi.
+ *
+ * It sleeps in one poll() until something happens and only then looks: the app says that Android Auto started or
+ * ended or that a setting changed (control socket), a phone connects (listener), or the kernel reports a change of
+ * addresses or routes (netlink). The only clock is the link's heartbeat, since nothing says that a phone is gone
+ * without a word.
+ */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -13,6 +21,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,31 +30,38 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-#define PORT 39831
-#define MTU 16384
-#define MAX_LOCAL 32
-#define MAX_PEERS 12
-#define MAX_PACKET 65535
-#define PATH_SIZE 512
+#ifndef VERSION
+#define VERSION "development"   // build.py sets it
+#endif
+#define PORT 39831              // network.sh and Protocol.java have it too
+#define MTU 16384               // as network.sh sets it
 #define MAGIC "YAWLAA01"
 #define TUN_NAME "enyawl0"
+#define CONTROL "yawl.aa.tunnel" // the app's way in, an abstract socket
+#define HEARTBEAT_MS 5000       // as in Protocol.java
+#define DEAD_MS 25000
+#define ANSWER_MS 5000          // for the phone's part of the handshake: it may have to wake its mobile data
+#define LOCK_SECONDS 10         // for an earlier service to clean up; it takes about two
+#define MAX_LOCAL 32
+#define MAX_PEERS 12
+#define MAX_CLIENTS 6
+#define MAX_PACKET 65535
+#define PATH_SIZE 512
 
-static volatile sig_atomic_t stopping;
 static const char *base;
 static const char *prefs;
 static char runtime_dir[PATH_SIZE];
 static char network_script[PATH_SIZE];
-static const unsigned char heartbeat[20] = {0x45, 0, 0, 20, 0, 0, 0, 0, 0, 253};
 
 typedef struct {
     bool enabled, require_aa;
-    char manual[INET_ADDRSTRLEN];
+    uint32_t manual;            // the phone's address from Settings, or 0
     unsigned ports[8];
     size_t nports;
 } Config;
@@ -58,8 +74,7 @@ typedef struct {
 
 typedef struct {
     Local local;
-    uint32_t ip;
-    unsigned port;
+    uint32_t ip;                // 0: any phone on that Wi-Fi
     const char *reason;
 } Peer;
 
@@ -89,32 +104,134 @@ static const char *ip_text(uint32_t ip, char out[INET_ADDRSTRLEN]) {
     return inet_ntop(AF_INET, &address, out, INET_ADDRSTRLEN) ? out : "?";
 }
 
-static void state(const char *title, const char *detail, const Peer *peer, bool connected,
-                  uint64_t tx, uint64_t rx) {
-    char file[PATH_SIZE], temp[PATH_SIZE], local[INET_ADDRSTRLEN] = "", phone[INET_ADDRSTRLEN] = "";
-    snprintf(file, sizeof(file), "%s/status.txt", runtime_dir);
-    snprintf(temp, sizeof(temp), "%s/status.%ld.tmp", runtime_dir, (long)getpid());
-    FILE *f = fopen(temp, "w");
-    if (!f) return;
+/* ---- What happens: every wait below also wakes for these ---- */
+
+enum { QUIT, ROUTES, CONTROLS, CLIENTS, EVENTS = CLIENTS + MAX_CLIENTS };
+/* What the app sends, one letter each. */
+enum { WATCH = 'w', LOOK = 'l', ENDED = 'e' };
+
+static volatile sig_atomic_t stopping;
+static int quit[2] = {-1, -1};  // readable for good once we are to stop
+static int routes = -1, control = -1;
+static struct { int fd; bool watching; } clients[MAX_CLIENTS];
+
+static bool look = true;        // Android Auto started or a setting changed: read all again and call the phone
+static bool aa_ended;           // the car said that its Android Auto session is over
+static bool wifi_changed;       // interfaces or addresses
+static bool routes_changed;     // routes or rules
+
+static char shown[1024];        // the state as the app reads it: key=value lines, an empty one at the end
+
+static void signal_nothing(int number) { (void)number; } // only ends the system call
+static void signal_stop(int sig) {
+    (void)sig;
+    int saved = errno;
+    stopping = 1;
+    if (write(quit[1], "", 1) < 0) {}
+    errno = saved;
+}
+
+static void drop_client(int i) {
+    close(clients[i].fd);
+    clients[i].fd = -1;
+    clients[i].watching = false;
+}
+
+static void show_client(int i) {
+    size_t length = strlen(shown);
+    if (send(clients[i].fd, shown, length, MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)length) drop_client(i);
+}
+
+static void state(const char *title, const char *detail, const Peer *peer, bool connected) {
+    char text[sizeof(shown)], local[INET_ADDRSTRLEN] = "", phone[INET_ADDRSTRLEN] = "";
     if (peer) { ip_text(peer->local.ip, local); if (peer->ip) ip_text(peer->ip, phone); }
-    fprintf(f, "status=%s\ndetail=%s\nlocal=%s\nphone=%s\ninterface=%s\nconnected=%d\nsent=%llu\nreceived=%llu\n",
-            title, detail, local, phone, peer ? peer->local.name : "", connected ? 1 : 0,
-            (unsigned long long)tx, (unsigned long long)rx);
-    // Newer static bionic implements rename with renameat2, which the Gen5W kernel lacks.
-    if (fclose(f) == 0) {
-        if (syscall(SYS_renameat, AT_FDCWD, temp, AT_FDCWD, file) != 0) {
-            log_line("state rename failed: %s", strerror(errno));
-            unlink(temp);
+    snprintf(text, sizeof(text) - 2, "status=%s\ndetail=%.700s\nlocal=%s\nphone=%s\ninterface=%s\nconnected=%d",
+             title, detail, local, phone, peer ? peer->local.name : "", connected);
+    strcat(text, "\n\n");
+    if (!strcmp(text, shown)) return;
+    strcpy(shown, text);
+    log_line("%s: %s", title, detail);
+    for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].watching) show_client(i);
+}
+
+static int control_socket(void) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    memcpy(addr.sun_path + 1, CONTROL, strlen(CONTROL));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    if (bind(fd, (struct sockaddr *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + strlen(CONTROL))
+            || listen(fd, 8)) { close(fd); return -1; }
+    return fd;
+}
+
+static int route_socket(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct sockaddr_nl addr = {.nl_family = AF_NETLINK,
+            .nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV4_RULE};
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) { close(fd); return -1; }
+    return fd;
+}
+
+static bool events_open(void) {
+    for (int i = 0; i < MAX_CLIENTS; i++) clients[i].fd = -1;
+    routes = route_socket();
+    control = control_socket();
+    if (routes < 0 || control < 0) { log_line("cannot listen for events: %s", strerror(errno)); return false; }
+    // The app waits for this file when it was open before us.
+    char path[PATH_SIZE + 8];
+    snprintf(path, sizeof(path), "%s/ready", runtime_dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+    return true;
+}
+
+static void events_fill(struct pollfd p[EVENTS]) {
+    p[QUIT] = (struct pollfd){quit[0], POLLIN, 0};
+    p[ROUTES] = (struct pollfd){routes, POLLIN, 0};
+    p[CONTROLS] = (struct pollfd){control, POLLIN, 0};
+    for (int i = 0; i < MAX_CLIENTS; i++) p[CLIENTS + i] = (struct pollfd){clients[i].fd, POLLIN, 0};
+}
+
+static void hear_client(int i) {
+    char said[32];
+    ssize_t n = recv(clients[i].fd, said, sizeof(said), MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    for (ssize_t c = 0; c < n; c++) {
+        if (said[c] == WATCH) clients[i].watching = true;
+        if (said[c] == LOOK) { look = true; aa_ended = false; }
+        if (said[c] == ENDED) aa_ended = true;
+    }
+    if (n <= 0) drop_client(i);
+    else if (clients[i].watching) show_client(i);
+}
+
+static void hear_kernel(void) {
+    _Alignas(struct nlmsghdr) char buffer[8192];
+    for (;;) {
+        ssize_t n = recv(routes, buffer, sizeof(buffer), 0);
+        if (n < 0 && errno == ENOBUFS) { wifi_changed = routes_changed = true; continue; } // some were lost
+        if (n <= 0) return;
+        unsigned left = (unsigned)n;
+        for (struct nlmsghdr *m = (struct nlmsghdr *)buffer; NLMSG_OK(m, left); m = NLMSG_NEXT(m, left)) {
+            if (m->nlmsg_type >= RTM_NEWROUTE) routes_changed = true;
+            else wifi_changed = true;
         }
-    } else unlink(temp);
+    }
 }
 
-static void pause_ms(int ms) {
-    struct timespec delay = {ms / 1000, (ms % 1000) * 1000000L};
-    nanosleep(&delay, NULL);
+static void events_take(const struct pollfd p[EVENTS]) {
+    for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].fd >= 0 && p[CLIENTS + i].revents) hear_client(i);
+    if (p[CONTROLS].revents) {
+        int fd = accept4(control, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK), i = 0;
+        while (i < MAX_CLIENTS && clients[i].fd >= 0) i++;
+        if (fd >= 0 && i < MAX_CLIENTS) { clients[i].fd = fd; hear_client(i); }
+        else if (fd >= 0) close(fd);
+    }
+    if (p[ROUTES].revents) hear_kernel();
 }
 
-static void signal_stop(int sig) { (void)sig; stopping = 1; }
+/* ---- Settings, as the app's preferences file has them ---- */
 
 static void parse_ports(Config *c, const char *text) {
     unsigned ports[8];
@@ -133,9 +250,12 @@ static void parse_ports(Config *c, const char *text) {
 
 static Config read_config(void) {
     Config c = {.require_aa = true, .ports = {40515, 5277}, .nports = 2};
-    FILE *file = fopen(prefs, "r");
+    // Android keeps the last good file beside it while it writes, and after a power cut meanwhile.
+    char backup[PATH_SIZE], line[512];
+    snprintf(backup, sizeof(backup), "%s.bak", prefs);
+    FILE *file = fopen(backup, "r");
+    if (!file) file = fopen(prefs, "r");
     if (!file) return c;
-    char line[512];
     while (fgets(line, sizeof(line), file)) {
         if (strstr(line, "name=\"enabled\" value=\"true\"")) c.enabled = true;
         if (strstr(line, "name=\"require_aa\" value=\"false\"")) c.require_aa = false;
@@ -143,11 +263,11 @@ static Config read_config(void) {
         if (start) {
             start += strlen("name=\"phone_ip\">");
             char *end = strchr(start, '<');
-            if (end && end - start < (int)sizeof(c.manual)) {
+            if (end && end - start < INET_ADDRSTRLEN) {
                 char value[INET_ADDRSTRLEN];
                 memcpy(value, start, end - start); value[end - start] = 0;
                 struct in_addr a;
-                if (inet_pton(AF_INET, value, &a) == 1) strcpy(c.manual, value);
+                if (inet_pton(AF_INET, value, &a) == 1) c.manual = ntohl(a.s_addr);
             }
         }
         start = strstr(line, "name=\"projection_ports\">");
@@ -179,7 +299,7 @@ static size_t locals(Local out[MAX_LOCAL]) {
             if (ioctl(fd, SIOCGIFNETMASK, &mask)) continue;
             Local *local = &out[count++];
             memset(local, 0, sizeof(*local));
-            strncpy(local->name, r->ifr_name, IFNAMSIZ - 1);
+            memcpy(local->name, r->ifr_name, IFNAMSIZ); // the kernel ends it with a 0
             local->ip = ntohl(((struct sockaddr_in *)&r->ifr_addr)->sin_addr.s_addr);
             local->mask = ntohl(((struct sockaddr_in *)&mask.ifr_netmask)->sin_addr.s_addr);
             local->wifi = wifi_name(local->name);
@@ -245,8 +365,9 @@ static size_t gpm_inodes(unsigned long *out, size_t capacity) {
         snprintf(path, sizeof(path), "/proc/%s/cmdline", entry->d_name);
         FILE *file = fopen(path, "r");
         if (!file) continue;
-        fread(name, 1, sizeof(name) - 1, file); fclose(file);
-        if (strncmp(name, "com.google.android.projection.sink", strlen("com.google.android.projection.sink"))) continue;
+        size_t length = fread(name, 1, sizeof(name) - 1, file);
+        fclose(file);
+        if (!length || strncmp(name, "com.google.android.projection.sink", strlen("com.google.android.projection.sink"))) continue;
         snprintf(path, sizeof(path), "/proc/%s/fd", entry->d_name);
         DIR *fds = opendir(path);
         if (!fds) continue;
@@ -267,137 +388,143 @@ static size_t gpm_inodes(unsigned long *out, size_t capacity) {
 }
 
 static void add_peer(Peer peers[MAX_PEERS], size_t *count, const Local *local, uint32_t ip,
-                     unsigned port, const char *reason, const Config *config) {
-    if (ip && !on_link(local, ip)) return;
-    if (config->manual[0]) {
-        struct in_addr manual;
-        if (inet_pton(AF_INET, config->manual, &manual) != 1) return;
-        if (!ip) ip = ntohl(manual.s_addr);
-        else if (ntohl(manual.s_addr) != ip) return;
+                     const char *reason, const Config *config) {
+    if (config->manual) {
+        if (ip && ip != config->manual) return;
+        ip = config->manual;
     }
+    if (ip && !on_link(local, ip)) return;
     for (size_t i = 0; i < *count; i++) if (peers[i].local.ip == local->ip && peers[i].ip == ip) return;
-    if (*count < MAX_PEERS) peers[(*count)++] = (Peer){*local, ip, port, reason};
+    if (*count < MAX_PEERS) peers[(*count)++] = (Peer){*local, ip, reason};
 }
 
-static void arp_peers(Peer peers[MAX_PEERS], size_t *count, const Local *local, unsigned port,
-                      const char *reason, const Config *config) {
+static void arp_peers(Peer peers[MAX_PEERS], size_t *count, const Local *local, const char *reason,
+                      const Config *config) {
     FILE *file = fopen("/proc/net/arp", "r");
     if (!file) return;
     char line[256], address[32], iface[IFNAMSIZ]; unsigned flags;
     while (fgets(line, sizeof(line), file)) {
         if (sscanf(line, "%31s %*s %x %*s %*s %15s", address, &flags, iface) != 3 || !(flags & 2) || strcmp(local->name, iface)) continue;
         struct in_addr a;
-        if (inet_pton(AF_INET, address, &a) == 1 && on_link(local, ntohl(a.s_addr)))
-            add_peer(peers, count, local, ntohl(a.s_addr), port, reason, config);
+        if (inet_pton(AF_INET, address, &a) == 1) add_peer(peers, count, local, ntohl(a.s_addr), reason, config);
     }
     fclose(file);
 }
 
-static size_t discover(const Config *config, Peer peers[MAX_PEERS], char *detail, size_t detail_size) {
-    Local list[MAX_LOCAL];
-    size_t nlocal = locals(list), count = 0;
+/* The car's Wi-Fi, and for tests also the network of an address set by hand. */
+static bool usable(const Config *config, const Local *local) {
+    return local->wifi || (!config->require_aa && config->manual && on_link(local, config->manual));
+}
+
+static void append(char *text, size_t size, const char *format, ...) {
+    size_t used = strlen(text);
+    if (used) used += (size_t)snprintf(text + used, size - used, ", ");
+    if (used >= size) return;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text + used, size - used, format, args);
+    va_end(args);
+}
+
+/* The phones that Android Auto runs with over Wi-Fi now: the far ends of its connections. */
+static size_t projection_peers(const Config *config, const Local *list, size_t nlocal, Peer peers[MAX_PEERS],
+                               char *seen, size_t seen_size) {
     unsigned long gpm[256];
-    size_t ngpm = gpm_inodes(gpm, 256);
-    size_t wifi_count = 0;
-    char wifi[160] = "", observed[240] = "";
-    for (size_t i = 0; i < nlocal; i++) if (list[i].wifi) {
-        char ip[INET_ADDRSTRLEN];
-        size_t used = strlen(wifi);
-        snprintf(wifi + used, sizeof(wifi) - used, "%s%s %s", used ? ", " : "", list[i].name, ip_text(list[i].ip, ip));
-        wifi_count++;
-    }
+    size_t ngpm = gpm_inodes(gpm, 256), count = 0;
     const char *tables[] = {"/proc/net/tcp", "/proc/net/tcp6"};
-    int read_tables = 0;
     for (size_t t = 0; t < 2; t++) {
         FILE *file = fopen(tables[t], "r");
         if (!file) continue;
-        read_tables++;
         char line[768];
         while (fgets(line, sizeof(line), file)) {
-            char local_token[80], remote_token[80]; unsigned socket_state; unsigned long inode = 0;
+            char local_token[80], remote_token[80], iface[IFNAMSIZ] = "", ip[INET_ADDRSTRLEN];
+            unsigned socket_state, local_port, remote_port; unsigned long inode = 0;
+            uint32_t local_ip = 0, peer_ip = 0;
             int fields = sscanf(line, "%*s %79s %79s %x %*s %*s %*s %*u %*u %lu", local_token, remote_token, &socket_state, &inode);
             if (fields < 3 || socket_state != 1) continue;
-            uint32_t local_ip, peer_ip; unsigned local_port, remote_port;
             bool owner = false;
             for (size_t g = 0; g < ngpm; g++) if (gpm[g] == inode) owner = true;
-            if (!decode_address(local_token, &local_ip, &local_port) || !decode_address(remote_token, &peer_ip, &remote_port)) {
-                char iface[IFNAMSIZ];
-                const char *remote_colon = strrchr(remote_token, ':');
-                if (remote_colon && sscanf(remote_colon + 1, "%x", &remote_port) == 1
-                        && ipv6_interface(local_token, &local_port, iface) && (projection_port(config, local_port, remote_port) || owner)) {
-                    for (size_t i = 0; i < nlocal; i++) if (list[i].wifi && !strcmp(list[i].name, iface)) {
-                        size_t used = strlen(observed);
-                        snprintf(observed + used, sizeof(observed) - used, "%sIPv6 AA on %s:%u/%u", used ? ", " : "", iface, local_port, remote_port);
-                        arp_peers(peers, &count, &list[i], local_port, "IPv6 projection/ARP", config);
-                        // A phone using IPv6 projection may not have populated the IPv4 ARP cache yet.
-                        // Listen on its verified AA access point, then learn the phone's IPv4 source.
-                        if (list[i].mask) add_peer(peers, &count, &list[i], 0, local_port, "IPv6 projection/listen", config);
-                    }
-                }
-                continue;
+            bool v4 = decode_address(local_token, &local_ip, &local_port) && decode_address(remote_token, &peer_ip, &remote_port);
+            if (!v4) {
+                const char *colon = strrchr(remote_token, ':');
+                if (!colon || sscanf(colon + 1, "%x", &remote_port) != 1
+                        || !ipv6_interface(local_token, &local_port, iface)) continue;
             }
-            if (local_port == PORT || remote_port == PORT) continue;
+            if (!owner && !projection_port(config, local_port, remote_port)) continue;
             for (size_t i = 0; i < nlocal; i++) {
-                Local *local = &list[i];
-                if (local->ip != local_ip || (!local->wifi && config->require_aa)) continue;
-                char ip[INET_ADDRSTRLEN]; size_t used = strlen(observed);
-                snprintf(observed + used, sizeof(observed) - used, "%s%s:%u/%u", used ? ", " : "", ip_text(peer_ip, ip), local_port, remote_port);
-                if (projection_port(config, local_port, remote_port) || owner || !config->require_aa) {
-                    add_peer(peers, &count, local, peer_ip, local_port, owner ? "GPM socket" : "projection TCP", config);
+                const Local *local = &list[i];
+                if (!local->wifi || (v4 ? local->ip != local_ip : strcmp(local->name, iface) != 0)) continue;
+                if (v4) {
+                    append(seen, seen_size, "%s:%u/%u", ip_text(peer_ip, ip), local_port, remote_port);
+                    add_peer(peers, &count, local, peer_ip, owner ? "Android Auto's connection" : "projection port", config);
+                } else {
+                    append(seen, seen_size, "IPv6 on %s:%u/%u", iface, local_port, remote_port);
+                    arp_peers(peers, &count, local, "Android Auto over IPv6", config);
+                    // Its IPv4 address may not be known yet: then whoever calls on this Wi-Fi.
+                    add_peer(peers, &count, local, 0, "Android Auto over IPv6", config);
                 }
             }
         }
         fclose(file);
     }
-    if (!config->require_aa && config->manual[0]) {
-        struct in_addr a;
-        inet_pton(AF_INET, config->manual, &a);
-        for (size_t i = 0; i < nlocal; i++) add_peer(peers, &count, &list[i], ntohl(a.s_addr), 0, "manual test", config);
-    }
-    if (!config->require_aa && !count && !config->manual[0]) {
-        for (size_t i = 0; i < nlocal; i++) if (list[i].wifi) arp_peers(peers, &count, &list[i], 0, "ARP peer", config);
-    }
-    snprintf(detail, detail_size, "Wi-Fi: %s; TCP: %s; tables=%d, GPM sockets=%zu",
-             wifi_count ? wifi : "none", observed[0] ? observed : "none", read_tables, ngpm);
     return count;
 }
 
-static bool peer_active(const Config *c, const Peer *peer) {
-    if (!c->enabled) return false;
-    Peer current[MAX_PEERS]; char detail[512];
-    size_t n = discover(c, current, detail, sizeof(detail));
-    for (size_t i = 0; i < n; i++) if (current[i].local.ip == peer->local.ip && (!current[i].ip || !peer->ip || current[i].ip == peer->ip)) return true;
-    return false;
+/* The phones to link with now; detail says what was seen. */
+static size_t find_peers(const Config *config, Peer peers[MAX_PEERS], char *detail, size_t detail_size) {
+    Local list[MAX_LOCAL];
+    size_t nlocal = locals(list), count = 0;
+    char wifi[160] = "", seen[240] = "", ip[INET_ADDRSTRLEN];
+    for (size_t i = 0; i < nlocal; i++) if (list[i].wifi) append(wifi, sizeof(wifi), "%s %s", list[i].name, ip_text(list[i].ip, ip));
+    if (config->require_aa) {
+        if (!aa_ended) count = projection_peers(config, list, nlocal, peers, seen, sizeof(seen));
+    } else for (size_t i = 0; i < nlocal; i++) if (usable(config, &list[i])) {
+        if (config->manual) add_peer(peers, &count, &list[i], 0, "address from Settings", config);
+        else arp_peers(peers, &count, &list[i], "phone on the Wi-Fi", config);
+    }
+    snprintf(detail, detail_size, "Wi-Fi: %s; Android Auto: %s", wifi[0] ? wifi : "none", seen[0] ? seen : "not connected");
+    return count;
+}
+
+/* ---- The network script. It ends its pipe when it is done, so the packet loop can go on meanwhile ---- */
+
+typedef struct { pid_t pid; int fd; } Job;
+
+static bool job_start(Job *job, const char *action, const char **extra, size_t count) {
+    char *argv[MAX_LOCAL + 12];
+    int ends[2];
+    if (count > MAX_LOCAL + 6 || pipe2(ends, O_CLOEXEC)) return false;
+    argv[0] = "/system/bin/sh"; argv[1] = network_script; argv[2] = (char *)base; argv[3] = (char *)action;
+    for (size_t i = 0; i < count; i++) argv[4 + i] = (char *)extra[i];
+    argv[4 + count] = NULL;
+    job->pid = fork();
+    if (job->pid == 0) { fcntl(ends[1], F_SETFD, 0); execv(argv[0], argv); _exit(127); }
+    close(ends[1]);
+    if (job->pid < 0) { close(ends[0]); job->pid = 0; return false; }
+    job->fd = ends[0];
+    return true;
+}
+
+static int job_end(Job *job) {
+    int result;
+    pid_t got;
+    while ((got = waitpid(job->pid, &result, 0)) < 0 && errno == EINTR) {}
+    close(job->fd);
+    *job = (Job){0, -1};
+    return got > 0 && WIFEXITED(result) ? WEXITSTATUS(result) : -1;
 }
 
 static int network(const char *action, const char **extra, size_t count) {
-    char *argv[MAX_LOCAL + 12];
-    argv[0] = "/system/bin/sh"; argv[1] = network_script; argv[2] = (char *)base; argv[3] = (char *)action;
-    if (count > MAX_LOCAL + 6) return -1;
-    for (size_t i = 0; i < count; i++) argv[4 + i] = (char *)extra[i];
-    argv[4 + count] = NULL;
-    pid_t pid = fork();
-    if (pid < 0) return -1;
-    if (pid == 0) { execv(argv[0], argv); _exit(127); }
-    int result;
-    while (waitpid(pid, &result, 0) < 0) if (errno != EINTR) return -1;
-    return WIFEXITED(result) ? WEXITSTATUS(result) : -1;
+    Job job = {0, -1};
+    return job_start(&job, action, extra, count) ? job_end(&job) : -1;
 }
 
-static bool firewall(const Peer *peer) {
-    char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN], target[32];
-    if (peer->ip) snprintf(target, sizeof(target), "%s/32", ip_text(peer->ip, phone));
-    else {
-        unsigned bits = 0; uint32_t mask = peer->local.mask;
-        while (mask & 0x80000000U) { bits++; mask <<= 1; }
-        if (!bits || mask) return false;
-        snprintf(target, sizeof(target), "%s/%u", ip_text(peer->local.ip & peer->local.mask, phone), bits);
-    }
-    const char *args[] = {peer->local.name, ip_text(peer->local.ip, local), target};
-    if (network("firewall", args, 3)) {
-        log_line("scoped firewall setup failed");
-        return false;
-    }
+static bool cidr(const Local *local, char out[32]) {
+    unsigned bits = 0; uint32_t mask = local->mask;
+    char ip[INET_ADDRSTRLEN];
+    while (mask & 0x80000000U) { bits++; mask <<= 1; }
+    if (!bits || mask) return false;
+    snprintf(out, 32, "%s/%u", ip_text(local->ip & local->mask, ip), bits);
     return true;
 }
 
@@ -439,11 +566,11 @@ static int listener_socket(const Local *local) {
 }
 
 static int wait_fd(int fd, short events, int timeout) {
-    struct pollfd p = {.fd = fd, .events = events};
+    struct pollfd p[2] = {{fd, events, 0}, {quit[0], POLLIN, 0}};
     int result;
-    do { result = poll(&p, 1, timeout); } while (result < 0 && errno == EINTR && !stopping);
+    do { result = poll(p, 2, timeout); } while (result < 0 && errno == EINTR);
+    if (stopping) { errno = ECANCELED; return -1; }
     if (result == 0) errno = ETIMEDOUT;
-    if (result > 0 && !(p.revents & events)) { errno = ECONNRESET; return -1; }
     return result > 0 ? 0 : -1;
 }
 
@@ -462,8 +589,8 @@ failed: { int saved = errno; close(fd); errno = saved; return -1; }
 
 static int exact_io(int fd, void *buffer, size_t length, bool send_data) {
     unsigned char *bytes = buffer;
-    long long deadline = now_ms() + 5000;
-    while (length && !stopping) {
+    long long deadline = now_ms() + ANSWER_MS;
+    while (length) {
         int remaining = (int)(deadline - now_ms());
         if (remaining <= 0) { errno = ETIMEDOUT; return -1; }
         if (wait_fd(fd, send_data ? POLLOUT : POLLIN, remaining)) return -1;
@@ -473,82 +600,130 @@ static int exact_io(int fd, void *buffer, size_t length, bool send_data) {
         if (!n) errno = ECONNRESET;
         return -1;
     }
-    return length ? -1 : 0;
+    return 0;
 }
 
 static bool handshake(int fd) {
     char hello[] = MAGIC, response[8]; unsigned char id[4];
     if (exact_io(fd, hello, 8, true) || exact_io(fd, response, 8, false)) return false;
     if (memcmp(response, MAGIC, 8)) { errno = EPROTO; return false; }
-    if (exact_io(fd, id, 4, false)) return false;
+    return !exact_io(fd, id, 4, false);
+}
+
+/* ---- The car's Wi-Fi: our firewall rules and the listener stay for as long as it is up ---- */
+
+typedef struct { Local local; int listener; bool rules; } Ap;
+
+static bool same_local(const Local *a, const Local *b) {
+    return a->ip == b->ip && a->mask == b->mask && !strcmp(a->name, b->name);
+}
+
+static bool local_up(const Local *wanted) {
+    Local list[MAX_LOCAL];
+    size_t n = locals(list);
+    for (size_t i = 0; i < n; i++) if (same_local(&list[i], wanted)) return true;
+    return false;
+}
+
+static void ap_close(Ap *ap) {
+    if (ap->listener >= 0) close(ap->listener);
+    ap->listener = -1;
+}
+
+/* All we changed in the network taken back. False: not sure, to be tried again. */
+static bool ap_reset(Ap *ap) {
+    ap_close(ap);
+    ap->rules = false;
+    return network("cleanup", NULL, 0) == 0;
+}
+
+/* Rules and listener for the Wi-Fi of the phone Android Auto runs with (wanted), else for the one there is.
+ * check: the rules may have gone since, as when the factory loads its own again. */
+static bool ap_open(Ap *ap, const Config *config, const Local *wanted, bool check) {
+    Local list[MAX_LOCAL];
+    const Local *wifi = NULL;
+    size_t n = locals(list);
+    for (size_t i = 0; i < n; i++) {
+        if (!usable(config, &list[i])) continue;
+        if (!wifi || same_local(&list[i], wanted ? wanted : &ap->local)) wifi = &list[i];
+    }
+    if (!wifi) { ap_close(ap); state("Waiting for the car's Wi-Fi", "It comes up with wireless Android Auto.", NULL, false); return false; }
+    if (!same_local(wifi, &ap->local)) {
+        if (ap->rules && !ap_reset(ap)) return false;
+        ap_close(ap);
+        ap->local = *wifi;
+    } else if (ap->listener >= 0 && !check) return true;
+    char local[INET_ADDRSTRLEN], subnet[32], detail[160];
+    const char *args[] = {wifi->name, ip_text(wifi->ip, local), subnet};
+    if (!cidr(wifi, subnet) || network("firewall", args, 3)) {
+        state("Firewall setup failed", "The relay's rules could not be added. See Logs.", NULL, false);
+        return false;
+    }
+    ap->rules = true;
+    if (ap->listener < 0) {
+        ap->listener = listener_socket(wifi);
+        if (ap->listener < 0) {
+            snprintf(detail, sizeof(detail), "Port %d on %s: %s", PORT, wifi->name, strerror(errno));
+            state("Cannot listen for the phone", detail, NULL, false);
+            return false;
+        }
+        log_line("listening on %s:%d (%s)", local, PORT, wifi->name);
+    }
     return true;
 }
 
-static int transport(Peer *peer) {
-    char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN], detail[160];
-    ip_text(peer->local.ip, local); if (peer->ip) ip_text(peer->ip, phone); else strcpy(phone, "auto-discovery");
-    log_line("candidate %s on %s (%s), %s port=%u", phone, peer->local.name, local, peer->reason, peer->port);
-    if (peer->ip) {
-        const char *args[] = {peer->local.name, local, phone};
-        network("peer-route", args, 3);
-    }
-    if (!firewall(peer)) {
-        state("Firewall setup failed", "Could not install the scoped relay rules. Retrying.", peer, false, 0, 0);
-        return -1;
-    }
-    int listener = listener_socket(&peer->local);
-    if (listener < 0) log_line("listen %s:%d failed: %s", local, PORT, strerror(errno));
-    else log_line("listening on %s:%d bound to %s for phone-initiated connection", local, PORT, peer->local.name);
+/* ---- Meeting the phone. Either side may call: the car when Android Auto starts, the phone when its app is ready ---- */
 
-    long long end = now_ms() + 12000, next_outbound = 0, next_check = 0;
-    int relay = -1;
-    while (!stopping && now_ms() < end) {
-        if (now_ms() >= next_check) {
-            Config current = read_config();
-            if (!peer_active(&current, peer)) break;
-            next_check = now_ms() + 1500;
-        }
-        if (listener >= 0) {
-            struct sockaddr_in remote; socklen_t size = sizeof(remote);
-            int fd = accept(listener, (struct sockaddr *)&remote, &size);
-            if (fd >= 0) {
-                fcntl(fd, F_SETFD, FD_CLOEXEC); fcntl(fd, F_SETFL, O_NONBLOCK);
-                int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-                uint32_t remote_ip = ntohl(remote.sin_addr.s_addr);
-                if ((peer->ip && remote_ip == peer->ip) || (!peer->ip && on_link(&peer->local, remote_ip))) {
-                    char actual[INET_ADDRSTRLEN]; log_line("phone initiated TCP connection from %s", ip_text(remote_ip, actual));
-                    if (handshake(fd)) {
-                        if (!peer->ip) {
-                            peer->ip = remote_ip;
-                            if (network("cleanup", NULL, 0) || !firewall(peer)) { close(fd); break; }
-                        }
-                        relay = fd; break;
-                    }
-                    log_line("incoming relay handshake failed: %s", strerror(errno));
-                } else { log_line("ignored TCP connection from a different peer"); }
-                close(fd);
-            }
-        }
-        if (peer->ip && now_ms() >= next_outbound) {
-            int fd = connect_phone(peer);
-            if (fd >= 0) {
-                log_line("HU initiated TCP connection to %s:%d", phone, PORT);
-                if (handshake(fd)) { relay = fd; break; }
-                log_line("outgoing relay handshake failed: %s", strerror(errno)); close(fd);
-                snprintf(detail, sizeof(detail), "TCP connected to %s but the relay handshake failed.", phone);
-            } else {
-                int error = errno;
-                log_line("connect %s:%d: %s", phone, PORT, strerror(error));
-                snprintf(detail, sizeof(detail), "Phone %s: %s. Waiting for relay.", phone, strerror(error));
-            }
-            state("Waiting for phone relay", detail, peer, false, 0, 0);
-            next_outbound = now_ms() + 3000;
-        }
-        pause_ms(200);
-    }
-    if (listener >= 0) close(listener);
-    return relay;
+static bool expected(const Config *config, const Local *local, uint32_t ip) {
+    Peer peers[MAX_PEERS]; char detail[512];
+    if (!on_link(local, ip)) return false;
+    if (!config->require_aa) return !config->manual || config->manual == ip;
+    size_t count = find_peers(config, peers, detail, sizeof(detail));
+    for (size_t i = 0; i < count; i++) if (peers[i].local.ip == local->ip && (!peers[i].ip || peers[i].ip == ip)) return true;
+    return false;
 }
+
+typedef struct { int fd; uint32_t ip; } Call;
+static Call again = {-1, 0};    // a call from the phone that we were still linked with
+
+static Call accept_call(const Ap *ap) {
+    struct sockaddr_in remote = {0};
+    socklen_t size = sizeof(remote);
+    int fd = accept4(ap->listener, (struct sockaddr *)&remote, &size, SOCK_CLOEXEC | SOCK_NONBLOCK), one = 1;
+    if (fd >= 0) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    return (Call){fd, ntohl(remote.sin_addr.s_addr)};
+}
+
+static int answer_phone(const Config *config, const Ap *ap, Peer *peer) {
+    for (;;) {
+        Call call = again.fd >= 0 ? again : accept_call(ap);
+        int fd = call.fd;
+        again.fd = -1;
+        if (fd < 0) return -1;
+        *peer = (Peer){ap->local, call.ip, "called us"};
+        char ip[INET_ADDRSTRLEN]; ip_text(peer->ip, ip);
+        if (!expected(config, &ap->local, peer->ip)) log_line("%s called, but Android Auto does not run with it", ip);
+        else if (handshake(fd)) { log_line("linked with %s, which called", ip); return fd; }
+        else log_line("%s called, handshake failed: %s", ip, strerror(errno));
+        close(fd);
+    }
+}
+
+static int call_phone(const Peer *peers, size_t count, Peer *peer) {
+    for (size_t i = 0; i < count; i++) {
+        if (!peers[i].ip) continue;
+        *peer = peers[i];
+        char ip[INET_ADDRSTRLEN], detail[160]; ip_text(peer->ip, ip);
+        int fd = connect_phone(peer);
+        if (fd >= 0 && handshake(fd)) { log_line("linked with %s (%s)", ip, peer->reason); return fd; }
+        snprintf(detail, sizeof(detail), "%s: %s. The link starts as soon as the phone's app is ready.", ip, strerror(errno));
+        if (fd >= 0) close(fd);
+        state("Waiting for the phone's app", detail, peer, false);
+    }
+    return -1;
+}
+
+/* ---- The link ---- */
 
 static int create_tun(void) {
     if (access("/sys/class/net/" TUN_NAME, F_OK) == 0) { errno = EEXIST; return -1; }
@@ -563,19 +738,10 @@ static int create_tun(void) {
 }
 
 static int activate(const Peer *peer) {
-    Local list[MAX_LOCAL]; size_t n = locals(list);
-    char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN];
-    char cidrs[MAX_LOCAL][32]; const char *args[MAX_LOCAL + 3] = {peer->local.name,
-        ip_text(peer->local.ip, local), ip_text(peer->ip, phone)};
-    size_t count = 3;
-    for (size_t i = 0; i < n; i++) {
-        unsigned bits = 0; uint32_t mask = list[i].mask;
-        while (mask & 0x80000000U) { bits++; mask <<= 1; }
-        if (!bits || mask) continue;
-        char ip[INET_ADDRSTRLEN];
-        snprintf(cidrs[count - 3], sizeof(cidrs[0]), "%s/%u", ip_text(list[i].ip & list[i].mask, ip), bits);
-        args[count] = cidrs[count - 3]; count++;
-    }
+    Local list[MAX_LOCAL]; size_t n = locals(list), count = 3;
+    char local[INET_ADDRSTRLEN], phone[INET_ADDRSTRLEN], cidrs[MAX_LOCAL][32];
+    const char *args[MAX_LOCAL + 3] = {peer->local.name, ip_text(peer->local.ip, local), ip_text(peer->ip, phone)};
+    for (size_t i = 0; i < n; i++) if (cidr(&list[i], cidrs[i])) args[count++] = cidrs[i];
     return network("activate", args, count);
 }
 
@@ -595,179 +761,193 @@ static bool forwarded(const unsigned char *p, size_t available, bool from_phone)
     return !memcmp(p + (from_phone ? 16 : 12), tunnel_ip, sizeof(tunnel_ip));
 }
 
-static int monitor_routes(void) {
-    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
-    if (fd < 0) return -1;
-    struct sockaddr_nl addr = {.nl_family = AF_NETLINK,
-            .nl_groups = RTMGRP_IPV4_ROUTE | RTMGRP_IPV4_RULE | RTMGRP_IPV4_IFADDR};
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) { close(fd); return -1; }
-    return fd;
+/* Bytes on their way: start..end is what still has to go. */
+typedef struct { size_t start, end; unsigned char data[MAX_PACKET * 4]; } Buffer;
+static Buffer down, up;         // from the phone, to the phone
+
+/* Whole packets to the TUN. 0: none left, 1: the TUN is full, -1: broken. */
+static int deliver(int tun, uint64_t *total) {
+    int size;
+    while ((size = packet_length(down.data + down.start, down.end - down.start)) > 0 && (size_t)size <= down.end - down.start) {
+        const unsigned char *packet = down.data + down.start;
+        if (forwarded(packet, (size_t)size, true)) {
+            ssize_t n = write(tun, packet, (size_t)size);
+            if (n < 0 && (errno == EAGAIN || errno == EINTR)) return 1;
+            if (n != size) return -1;
+            *total += (uint64_t)size;
+        }
+        down.start += (size_t)size;
+    }
+    if (size < 0) return -1;
+    // Room for the rest of a packet; moving bytes is rare, as a read seldom ends inside one at the buffer's end.
+    if (down.start == down.end) down.start = down.end = 0;
+    else if (sizeof(down.data) - down.end < MAX_PACKET) {
+        memmove(down.data, down.data + down.start, down.end - down.start);
+        down.end -= down.start; down.start = 0;
+    }
+    return 0;
 }
 
-static void forward_packets(int relay, int tun, const Peer *peer) {
-    unsigned char inbound[MAX_PACKET * 2], outbound[MAX_PACKET];
-    size_t received = 0, out_size = 0, out_offset = 0;
-    uint64_t tx = 0, rx = 0;
-    long long last_receive = now_ms(), last_heartbeat = last_receive, last_check = 0, last_report = 0, last_log = 0;
-    long long last_firewall = last_receive, last_registration = last_receive;
-    int route_events = monitor_routes();
-    int registration = network("register", NULL, 0);
-    bool route_changed = false;
-    int missing = 0;
-    const char *end_reason = "stopped";
-    bool out_is_packet = false;
-    while (!stopping) {
-        if (registration == 1) { end_reason = "virtual default cleanup failed"; break; }
-        long long now = now_ms();
-        if ((route_changed && now - last_registration >= 1000) || now - last_registration >= (registration == 0 ? 20000 : 60000)) {
-            registration = network("register", NULL, 0);
-            last_registration = now_ms(); route_changed = false;
-            if (registration == 1) { end_reason = "virtual default cleanup failed"; break; }
-        }
-        if (now - last_check >= 2000) {
-            last_check = now;
-            Config current = read_config();
-            if (!current.enabled) { end_reason = "disabled from HU app"; break; }
-            missing = peer_active(&current, peer) ? 0 : missing + 1;
-            if (missing >= 2) { end_reason = "projection peer disappeared"; break; }
-        }
-        if (now - last_firewall >= 30000) {
-            // Android or another projection package may refresh the stock firewall.
-            // Reapply only this service's uniquely named, scoped rules.
-            if (!firewall(peer)) { end_reason = "scoped firewall refresh failed"; break; }
-            last_firewall = now_ms();
-        }
-        if (now - last_receive >= 25000) { end_reason = "phone heartbeat timed out"; break; }
-        if (!out_size && now - last_heartbeat >= 5000) {
-            memcpy(outbound, heartbeat, sizeof(heartbeat)); out_size = sizeof(heartbeat); out_offset = 0;
-            out_is_packet = false; last_heartbeat = now;
-        }
-        int size = packet_length(inbound, received);
-        if (size < 0) { end_reason = "invalid relay packet framing"; break; }
-        while (size > 0 && received >= (size_t)size) {
-            if (forwarded(inbound, size, true)) {
-                ssize_t n = write(tun, inbound, size);
-                if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
-                if (n != size) { end_reason = "TUN downlink write failed"; goto finished; }
-                rx += (uint64_t)n;
-            }
-            received -= (size_t)size; memmove(inbound, inbound + size, received);
-            size = packet_length(inbound, received);
-            if (size < 0) { end_reason = "invalid relay packet framing"; goto finished; }
-        }
-        if (now - last_report >= 1000) {
-            state("Phone link active", registration == 0
-                    ? "Public IPv4 via the phone. Virtual default route available to NEMESIS Manager."
-                    : "Public IPv4 via the phone. Manager default route unavailable.", peer, true, tx, rx);
-            last_report = now;
-        }
-        if (now - last_log >= 60000) { log_line("traffic sent=%llu received=%llu", (unsigned long long)tx, (unsigned long long)rx); last_log = now; }
-        struct pollfd endpoints[3] = {{relay, 0, 0}, {tun, 0, 0}, {route_events, POLLIN, 0}};
-        if (received < sizeof(inbound)) endpoints[0].events |= POLLIN;
-        if (out_size) endpoints[0].events |= POLLOUT;
-        if (!out_size) endpoints[1].events |= POLLIN;
-        if (size > 0 && received >= (size_t)size) endpoints[1].events |= POLLOUT;
-        int ready = poll(endpoints, 3, 250);
-        if (ready < 0) { if (errno == EINTR) continue; end_reason = "poll error"; break; }
-        if (endpoints[2].revents & (POLLIN | POLLERR)) {
-            unsigned char events[4096];
-            while (recv(route_events, events, sizeof(events), MSG_DONTWAIT) > 0) {}
-            route_changed = true;
-        }
-        if (endpoints[0].revents & POLLIN) {
-            ssize_t n = recv(relay, inbound + received, sizeof(inbound) - received, 0);
-            if (n > 0) { received += (size_t)n; last_receive = now_ms(); }
-            else if (n == 0 || (errno != EAGAIN && errno != EINTR)) { end_reason = "phone connection closed"; break; }
-        }
-        if ((endpoints[0].revents & POLLOUT) && out_size) {
-            ssize_t n = send(relay, outbound + out_offset, out_size - out_offset, MSG_NOSIGNAL);
-            if (n > 0) {
-                out_offset += (size_t)n;
-                if (out_offset == out_size) { if (out_is_packet) tx += out_size; out_offset = out_size = 0; }
-            } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) { end_reason = "phone connection write failed"; break; }
-        }
-        if ((endpoints[1].revents & POLLIN) && !out_size) {
-            ssize_t n = read(tun, outbound, sizeof(outbound));
-            if (n > 0 && forwarded(outbound, (size_t)n, false)) { out_size = (size_t)n; out_is_packet = true; out_offset = 0; }
-            else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { end_reason = "TUN uplink closed"; break; }
-        }
-        if (endpoints[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { end_reason = "phone socket disconnected"; break; }
-        if (endpoints[1].revents & (POLLERR | POLLHUP | POLLNVAL)) { end_reason = "TUN interface disconnected"; break; }
+/* All packets that the TUN has ready, so that they leave in one send. */
+static bool collect(int tun, uint64_t *total) {
+    while (sizeof(up.data) - up.end >= MTU) {
+        ssize_t n = read(tun, up.data + up.end, MTU);
+        if (n < 0) return errno == EAGAIN || errno == EINTR;
+        if (!n) return false;
+        if (forwarded(up.data + up.end, (size_t)n, false)) { up.end += (size_t)n; *total += (uint64_t)n; }
     }
-finished:
-    if (route_events >= 0) close(route_events);
-    log_line("tunnel ended: %s; sent=%llu received=%llu", end_reason, (unsigned long long)tx, (unsigned long long)rx);
-    state("Link disconnected", end_reason, peer, false, tx, rx);
+    return true;
+}
+
+static bool send_up(int relay) {
+    if (up.start == up.end) return true;
+    ssize_t n = send(relay, up.data + up.start, up.end - up.start, MSG_NOSIGNAL);
+    if (n < 0) return errno == EAGAIN || errno == EINTR;
+    up.start += (size_t)n;
+    if (up.start == up.end) up.start = up.end = 0;
+    return true;
+}
+
+/* Carries packets until something ends the link; says what. */
+static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer *peer, bool require_aa,
+                                   uint64_t *sent, uint64_t *received) {
+    static const unsigned char heartbeat[20] = {0x45, 0, 0, 20, 0, 0, 0, 0, 0, 253};
+    long long heard = now_ms(), beat = heard + HEARTBEAT_MS;
+    const char *end = NULL;
+    Job job = {0, -1};
+    // The script publishes the default route that NEMESIS Manager reads, and looks at it and at the firewall again
+    // after each change of routes.
+    char local[INET_ADDRSTRLEN], subnet[32];
+    const char *args[] = {peer->local.name, ip_text(peer->local.ip, local), subnet};
+    if (!cidr(&peer->local, subnet)) return "the car's Wi-Fi address is not usable";
+    routes_changed = true;
+    down.start = down.end = up.start = up.end = 0;
+    state("Phone link active", "Public IPv4 goes over the phone.", peer, true);
+    while (!end) {
+        long long now = now_ms();
+        if (stopping) { end = "service stopped"; break; }
+        if (aa_ended && require_aa) { end = "Android Auto ended"; break; }
+        if (look) { look = false; if (!read_config().enabled) { end = "switched off in the app"; break; } }
+        if (wifi_changed) { wifi_changed = false; if (!local_up(&peer->local)) { end = "the car's Wi-Fi went off"; break; } }
+        if (now - heard >= DEAD_MS) { end = "nothing heard from the phone"; break; }
+        if (routes_changed && !job.pid) { routes_changed = false; job_start(&job, "check", args, 3); }
+        if (now >= beat && up.start == up.end) {
+            memcpy(up.data, heartbeat, sizeof(heartbeat)); up.end = sizeof(heartbeat);
+            beat = now + HEARTBEAT_MS;
+        }
+        if (!send_up(relay)) { end = "the phone closed the link"; break; }
+        int full = deliver(tun, received);
+        if (full < 0) { end = "packets could not be delivered"; break; }
+
+        bool pending = up.start != up.end;
+        long long until = heard + DEAD_MS;
+        if (!pending && beat < until) until = beat;
+        struct pollfd p[EVENTS + 4];
+        events_fill(p);
+        struct pollfd *link = &p[EVENTS], *inside = link + 1, *script = link + 2, *caller = link + 3;
+        *link = (struct pollfd){relay, (short)((full ? 0 : POLLIN) | (pending ? POLLOUT : 0)), 0};
+        *inside = (struct pollfd){tun, (short)((pending ? 0 : POLLIN) | (full ? POLLOUT : 0)), 0};
+        *script = (struct pollfd){job.fd, POLLIN, 0};
+        *caller = (struct pollfd){ap->listener, POLLIN, 0};
+        if (poll(p, EVENTS + 4, (int)(until > now ? until - now : 0)) < 0) {
+            if (errno != EINTR) end = strerror(errno);
+            continue;
+        }
+        events_take(p);
+        if (script->revents) {
+            int result = job_end(&job);
+            // What changed meanwhile was its own doing. After a success one more look costs little and finds nothing
+            // to do; after a failure it would fail for ever.
+            hear_kernel();
+            if (result) routes_changed = false;
+            if (result == 1) end = "the default route could not be taken back";
+            else state("Phone link active", result == 0 ? "Public IPv4 goes over the phone, for NEMESIS Manager too."
+                    : "Public IPv4 goes over the phone. NEMESIS Manager cannot use it now.", peer, true);
+        }
+        if (caller->revents) {
+            // Our phone calls only when it has no link any more, as after it lost the Wi-Fi for a moment.
+            Call call = accept_call(ap);
+            if (call.fd >= 0 && call.ip == peer->ip) { again = call; end = "the phone called again"; continue; }
+            if (call.fd >= 0) close(call.fd);
+        }
+        if (link->revents & POLLIN) {
+            ssize_t n = recv(relay, down.data + down.end, sizeof(down.data) - down.end, 0);
+            if (n > 0) { down.end += (size_t)n; heard = now_ms(); }
+            else if (!n || (errno != EAGAIN && errno != EINTR)) end = "the phone closed the link";
+        } else if (link->revents & (POLLERR | POLLHUP | POLLNVAL)) end = "the phone's connection broke";
+        if (inside->revents & (POLLERR | POLLHUP | POLLNVAL)) end = "the TUN went away";
+        else if ((inside->revents & POLLIN) && !collect(tun, sent)) end = "the TUN could not be read";
+    }
+    if (job.pid) job_end(&job); // one script at a time
+    return end;
+}
+
+/* False: our network changes may still be there. */
+static bool run_link(int relay, const Ap *ap, const Peer *peer, bool require_aa) {
+    int tun = create_tun();
+    if (tun < 0) state("TUN unavailable", strerror(errno), peer, false);
+    else if (activate(peer)) state("Network setup failed", "The phone answered, but routes or DNS could not be set. See Logs.", peer, false);
+    else {
+        uint64_t sent = 0, received = 0;
+        const char *why = forward_packets(relay, tun, ap, peer, require_aa, &sent, &received);
+        char detail[160];
+        snprintf(detail, sizeof(detail), "%s; %llu KB sent, %llu KB received", why,
+                 (unsigned long long)sent / 1024, (unsigned long long)received / 1024);
+        state("Link ended", detail, peer, false);
+    }
+    bool clean = network("routes-down", NULL, 0) == 0;
+    if (tun >= 0) close(tun);
+    close(relay);
+    return clean;
 }
 
 static int run_daemon(void) {
-    log_line("root service started uid=%d", getuid());
-    bool clean = network("cleanup", NULL, 0) == 0;
-    char last_detail[512] = "";
-    long long last_notice = 0;
-    bool preceding_enabled = false;
+    log_line("YAWL AA Tunnel %s: root service started", VERSION);
+    if (!events_open()) return 1;
+    Ap ap = {.listener = -1};
+    bool clean = ap_reset(&ap);
     while (!stopping) {
-        if (!clean) {
-            clean = network("cleanup", NULL, 0) == 0;
-            if (!clean) {
-                state("Recovering network state", "Retrying removal of the previous tunnel rules.", NULL, false, 0, 0);
-                pause_ms(3000); continue;
-            }
-        }
         Config config = read_config();
-        if (!config.enabled) {
-            if (preceding_enabled || !last_notice) log_line("disabled; waiting for GUI enable");
-            state("Internet link off", "Enable link in the head unit app.", NULL, false, 0, 0);
-            preceding_enabled = false; last_notice = now_ms();
-            pause_ms(1000); continue;
-        }
-        if (!preceding_enabled) { log_line("enabled; AA-only=%d, manual=%s", config.require_aa, config.manual[0] ? config.manual : "auto"); preceding_enabled = true; }
-        Peer peers[MAX_PEERS]; char detail[512];
-        size_t count = discover(&config, peers, detail, sizeof(detail));
-        if (strcmp(detail, last_detail) || now_ms() - last_notice >= 30000) {
-            log_line("discovery: %s; candidates=%zu", detail, count);
-            strcpy(last_detail, detail); last_notice = now_ms();
-        }
-        if (!count) {
-            state(config.require_aa ? "Waiting for Android Auto" : "Waiting for Wi-Fi peer", detail, NULL, false, 0, 0);
-            pause_ms(1500); continue;
-        }
-        for (size_t i = 0; i < count && !stopping && read_config().enabled; i++) {
-            Peer *peer = &peers[i];
-            state("Connecting to phone", "Trying the local Wi-Fi relay in both directions.", peer, false, 0, 0);
-            int relay = transport(peer);
-            if (relay < 0) {
-                clean = network("cleanup", NULL, 0) == 0;
-                if (!clean) break;
-                continue;
+        Peer peers[MAX_PEERS], peer;
+        char detail[512];
+        size_t count = 0;
+        int relay = -1;
+        bool called = look;
+        look = wifi_changed = routes_changed = false;
+        if (!clean && !(clean = ap_reset(&ap))) {
+            state("Recovering network state", "The last link's routes or rules could not be removed yet.", NULL, false);
+        } else if (!config.enabled) {
+            if (ap.rules) clean = ap_reset(&ap);
+            state("Internet link off", "Enable the link in the head unit app.", NULL, false);
+        } else {
+            if (called) { count = find_peers(&config, peers, detail, sizeof(detail)); log_line("%s", detail); }
+            if (ap_open(&ap, &config, count ? &peers[0].local : NULL, called)) {
+                relay = answer_phone(&config, &ap, &peer);
+                if (relay < 0 && count) relay = call_phone(peers, count, &peer);
+                else if (relay < 0 && (called || aa_ended)) state(config.require_aa ? "Waiting for Android Auto"
+                        : "Waiting for a phone on the Wi-Fi", "The link starts by itself.", NULL, false);
             }
-            log_line("relay handshake completed");
-            int tun = create_tun();
-            if (tun < 0) {
-                char message[160]; snprintf(message, sizeof(message), "TUN device: %s", strerror(errno));
-                log_line("%s", message); state("TUN unavailable", message, peer, false, 0, 0);
-            } else if (activate(peer)) {
-                log_line("temporary routing or DNS setup failed; rolling back");
-                state("Network setup failed", "Relay reached, but routing or DNS setup failed. Export the report.", peer, false, 0, 0);
-            } else if (!stopping && read_config().enabled) {
-                log_line("root TUN active (no Android VPN prompt)");
-                forward_packets(relay, tun, peer);
-            }
-            network("routes-down", NULL, 0);
-            if (tun >= 0) close(tun);
-            close(relay);
-            clean = network("cleanup", NULL, 0) == 0;
-            if (!clean) break;
-            for (int j = 0; j < 10 && !stopping && read_config().enabled; j++) pause_ms(500);
         }
-        pause_ms(1000);
+        if (relay >= 0) {
+            long long began = now_ms();
+            clean = run_link(relay, &ap, &peer, config.require_aa);
+            // Call the phone back after a link that worked. After a short one it is the phone's turn.
+            if (now_ms() - began > DEAD_MS && !aa_ended) look = true;
+            continue;
+        }
+
+        struct pollfd p[EVENTS + 1];
+        events_fill(p);
+        p[EVENTS] = (struct pollfd){ap.listener, POLLIN, 0};
+        if (poll(p, EVENTS + 1, -1) > 0) events_take(p);
     }
-    network("cleanup", NULL, 0);
+    ap_reset(&ap);
     log_line("root service stopped");
     return 0;
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--version")) { puts(VERSION); return 0; }
     if (argc < 3 || (strcmp(argv[1], "--run") && strcmp(argv[1], "--cleanup"))) {
         fprintf(stderr, "usage: %s --run PACKAGE_DIR PREFS_XML | --cleanup PACKAGE_DIR\n", argv[0]); return 2;
     }
@@ -781,13 +961,17 @@ int main(int argc, char **argv) {
     int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock < 0) return 1;
     bool cleanup = !strcmp(argv[1], "--cleanup");
-    int attempts = cleanup ? 100 : 5;
-    int acquired = -1;
-    while (attempts-- > 0 && (acquired = flock(lock, LOCK_EX | LOCK_NB)) != 0) pause_ms(100);
-    if (acquired) { log_line("service or recovery cleanup already running"); close(lock); return 1; }
+    // The lock comes free as soon as an earlier service, or the guard cleaning up after it, is done.
+    struct sigaction interrupt = {.sa_handler = signal_nothing};
+    sigaction(SIGALRM, &interrupt, NULL);
+    alarm(LOCK_SECONDS);
+    int busy = flock(lock, LOCK_EX);
+    alarm(0);
+    if (busy) { log_line("service or recovery cleanup already running"); close(lock); return 1; }
     if (cleanup) { int rc = network("cleanup", NULL, 0); close(lock); return rc; }
     if (argc != 4) { close(lock); return 2; }
     prefs = argv[3];
+    if (pipe2(quit, O_CLOEXEC | O_NONBLOCK)) { close(lock); return 1; }
     signal(SIGTERM, signal_stop); signal(SIGINT, signal_stop); signal(SIGPIPE, SIG_IGN);
 
     // Keep a recovery child alive until the service and any in-flight network script exit.
@@ -811,7 +995,6 @@ int main(int argc, char **argv) {
         log_line("recovery guard: parent exited; cleaning temporary network state");
         int cleanup_rc = network("cleanup", NULL, 0);
         log_line("recovery guard: cleanup rc=%d", cleanup_rc);
-        state("Root service stopped", cleanup_rc == 0 ? "Temporary network state has been removed." : "Network cleanup could not be confirmed. Export the recovery log.", NULL, false, 0, 0);
         close(lock); _exit(0);
     }
     close(watchdog[0]);

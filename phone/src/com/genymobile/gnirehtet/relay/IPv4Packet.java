@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Validate transport length and reject fragmented input.
+// Modified for YAWL AA Tunnel: Validate transport length and reject fragmented input.
 
 package com.genymobile.gnirehtet.relay;
 

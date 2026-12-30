@@ -31,8 +31,8 @@ public final class CarConnectedReceiver extends BroadcastReceiver {
             if (disconnected) {
                 if (!address.equalsIgnoreCase(Settings.get(context).getString(Settings.LAST_BLUETOOTH_DEVICE, ""))) return;
                 Settings.get(context).edit().putBoolean(Settings.AUTO_CAR_CONNECTED, false).apply();
-                Diagnostics.log(context, "Car Bluetooth disconnected; ending idle relay service");
-                if (!RelayService.connected) context.stopService(new Intent(context, RelayService.class));
+                Diagnostics.log(context, "Car Bluetooth disconnected; ending the search");
+                RelayService.stopSearch();
                 return;
             }
             Settings.get(context).edit().putBoolean(Settings.AUTO_CAR_CONNECTED, true)

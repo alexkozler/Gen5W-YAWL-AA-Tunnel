@@ -1,5 +1,6 @@
 package com.yawl.aatunnel.hu;
 
+import android.os.FileObserver;
 import android.os.Handler;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -20,6 +21,8 @@ final class LogsPage extends Page {
     private Btn copy;
     private boolean copying;
     private long lastModified = -1, lastLength = -1;
+    private FileObserver watch;
+    private final Runnable changed = this::refresh;
 
     LogsPage(MainActivity a) { super(a); }
     @Override String name() { return "Logs"; }
@@ -59,6 +62,24 @@ final class LogsPage extends Page {
                 if (saved) handler.postDelayed(() -> { if (!copying) showCopy(false); }, 4000);
             });
         }, "yawl-export").start();
+    }
+
+    @Override void shown() {
+        File log = new File(MainActivity.LOG);
+        // The folder, as NEMESIS moves a full log away and starts a new one.
+        watch = new FileObserver(log.getParent(), FileObserver.MODIFY | FileObserver.CREATE) {
+            @Override public void onEvent(int event, String name) {
+                if (!log.getName().equals(name)) return;
+                handler.removeCallbacks(changed); // many lines at once are read once
+                handler.post(changed);
+            }
+        };
+        watch.startWatching();
+    }
+
+    @Override void hidden() {
+        watch.stopWatching();
+        handler.removeCallbacks(changed);
     }
 
     @Override void refresh() {

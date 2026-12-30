@@ -27,7 +27,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.yawl.aatunnel.Routes;
 import com.yawl.aatunnel.Settings;
-import com.yawl.aatunnel.Ui;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,13 +39,6 @@ public final class MainActivity extends Activity {
     private Button start, stop, autoCar, background;
     private boolean setupInProgress, batteryForSetup, associationUiLaunched;
     private static final int STARTUP_PERMISSIONS = 1, EXPORT_LOG = 2, BATTERY_REQUEST = 3, ASSOCIATION_REQUEST = 4, UNUSED_REQUEST = 5;
-
-    private final Runnable refresh = new Runnable() {
-        @Override public void run() {
-            update();
-            handler.postDelayed(this, 750);
-        }
-    };
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -131,11 +123,8 @@ public final class MainActivity extends Activity {
         if (!Settings.get(this).getBoolean(Settings.SETUP_COMPLETE, false) && !setupInProgress) {
             handler.post(this::beginSetup);
         } else if (Settings.get(this).getBoolean(Settings.ENABLED, false) && !setupInProgress) {
-            if (PresenceSetup.restore(this)) {
-                RelayService.waitingStatus("Automatic relay enabled", "Waiting for the car to connect.", "", "");
-            } else if (!RelayService.running) {
-                RelayService.waitingStatus("Automatic relay enabled", "Waiting for the next Bluetooth connection.", "", "");
-            }
+            PresenceSetup.restore(this);
+            if (!CarLink.isRunning()) LinkState.idle(this);
         }
         update();
     }
@@ -293,8 +282,8 @@ public final class MainActivity extends Activity {
         Settings.get(this).edit().putBoolean(Settings.SETUP_COMPLETE, true)
                 .putBoolean(Settings.ENABLED, true).commit();
         if (PresenceSetup.restore(this)) {
-            RelayService.endIdleFallback(this);
-            RelayService.waitingStatus("Automatic relay enabled", "Waiting for the car to connect.", "", "");
+            RelayService.stopSearch();
+            if (!CarLink.isRunning()) LinkState.idle(this);
         } else {
             RelayService.start(this, "Automatic relay configured");
         }
@@ -320,16 +309,17 @@ public final class MainActivity extends Activity {
     }
 
     private void update() {
-        Ui.updateText(status, RelayService.status);
-        status.setTextColor(RelayService.connected ? ui.good : ui.ink);
-        Ui.updateText(detail, RelayService.detail);
-        Ui.updateText(address, RelayService.wifiIp.isEmpty() ? "Waiting for Wi-Fi" : RelayService.wifiIp);
-        Ui.updateText(peer, RelayService.headUnitIp.isEmpty() ? "Auto-detecting" : RelayService.headUnitIp);
+        LinkState link = LinkState.now();
+        status.setText(link.title);
+        status.setTextColor(link.connected ? ui.good : ui.ink);
+        detail.setText(link.detail);
+        address.setText(link.local.isEmpty() ? "Waiting for Wi-Fi" : link.local);
+        peer.setText(link.car.isEmpty() ? "Auto-detecting" : link.car);
         boolean enabled = Settings.get(this).getBoolean(Settings.ENABLED, false);
         boolean configured = Settings.get(this).getBoolean(Settings.SETUP_COMPLETE, false);
         start.setText(!configured || !enabled ? "Set up auto-connect" : "Connect now");
-        start.setEnabled(!setupInProgress && (!RelayService.running || !configured));
-        stop.setEnabled(enabled || RelayService.running);
+        start.setEnabled(!setupInProgress && (!link.connected || !configured));
+        stop.setEnabled(enabled);
         autoCar.setEnabled(!setupInProgress);
         autoCar.setText(bluetoothAllowed() ? "Automatic startup device" : "Allow Bluetooth automatic startup");
         boolean unrestricted = batteryUnrestricted();
@@ -340,7 +330,7 @@ public final class MainActivity extends Activity {
         setupStatus.setText((configured ? presence : "Setup required") + " • "
                 + (bluetoothAllowed() ? "Nearby devices allowed" : "Nearby devices needed") + " • "
                 + (unrestricted ? "Battery unrestricted" : "Battery optimization on"));
-        override.setEnabled(!RelayService.running && !setupInProgress);
+        override.setEnabled(!link.connected && !setupInProgress);
     }
 
     private void showLogs() {
@@ -384,6 +374,6 @@ public final class MainActivity extends Activity {
         }, "yawl-log-export").start();
     }
 
-    @Override protected void onResume() { super.onResume(); handler.post(refresh); }
-    @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); LinkState.showIn(this::update); update(); }
+    @Override protected void onPause() { LinkState.showIn(null); super.onPause(); }
 }

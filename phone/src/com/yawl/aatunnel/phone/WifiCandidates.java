@@ -38,6 +38,10 @@ final class WifiCandidates {
             this.network = network; this.local = local; this.prefix = prefix; this.iface = iface;
             this.peers = peers; this.origin = origin; this.validated = validated;
         }
+        /** The same address towards the same cars. */
+        boolean same(Endpoint other) {
+            return local.equals(other.local) && peers.equals(other.peers) && java.util.Objects.equals(network, other.network);
+        }
         String description() {
             return iface + " " + local.getHostAddress() + "/" + prefix + " → " + peers
                     + " (" + origin + ", validated=" + validated + ")";
@@ -191,20 +195,5 @@ final class WifiCandidates {
     private static void addPeer(LinkedHashSet<InetAddress> peers, Inet4Address local, Routes.Prefix subnet, InetAddress peer) {
         if (!(peer instanceof Inet4Address) || peer.equals(local) || peer.isAnyLocalAddress() || peer.isLoopbackAddress()) return;
         if (subnet.length == 32 || subnet.contains(Routes.parse(peer.getHostAddress()))) peers.add(peer);
-    }
-
-    static boolean stillPresent(Context context, ConnectivityManager cm, Endpoint endpoint) {
-        if (endpoint.network != null) {
-            LinkProperties props = cm.getLinkProperties(endpoint.network);
-            if (props != null) for (LinkAddress address : props.getLinkAddresses()) if (endpoint.local.equals(address.getAddress())) return true;
-        }
-        try {
-            NetworkInterface iface = NetworkInterface.getByInetAddress(endpoint.local);
-            if (iface != null && iface.isUp() && wifiName(iface.getName())) return true;
-            DhcpInfo dhcp = dhcp(context);
-            if (dhcp != null && dhcp.ipAddress != 0 && endpoint.local.equals(fromDhcp(dhcp.ipAddress))) return true;
-            int info = connectionInfoIp(context);
-            return info != 0 && endpoint.local.equals(fromDhcp(info));
-        } catch (Exception e) { return false; }
     }
 }

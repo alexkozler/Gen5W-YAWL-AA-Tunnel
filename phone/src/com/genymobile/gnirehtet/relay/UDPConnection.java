@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Bind outgoing datagram sockets to the selected network.
+// Modified for YAWL AA Tunnel: Bind outgoing datagram sockets to the selected network and close DNS lookups once answered.
 
 package com.genymobile.gnirehtet.relay;
 
@@ -28,6 +28,7 @@ public class UDPConnection extends AbstractConnection {
     public static final long IDLE_TIMEOUT = 2 * 60 * 1000;
 
     private static final String TAG = UDPConnection.class.getSimpleName();
+    private static final int DNS_PORT = 53;
 
     private final DatagramBuffer clientToNetwork = new DatagramBuffer(4 * IPv4Packet.MAX_PACKET_LENGTH);
     private final Packetizer networkToClient;
@@ -37,6 +38,7 @@ public class UDPConnection extends AbstractConnection {
     private int interests;
 
     private long idleSince;
+    private int unanswered; // lookups, on a DNS connection
 
     public UDPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header, UDPHeader udpHeader) throws IOException {
         super(id, client);
@@ -68,6 +70,7 @@ public class UDPConnection extends AbstractConnection {
             logw(TAG, "Cannot send to network, dropping packet");
             return;
         }
+        ++unanswered;
         updateInterests();
     }
 
@@ -85,6 +88,10 @@ public class UDPConnection extends AbstractConnection {
     @Override
     public boolean isExpired() {
         return System.currentTimeMillis() >= idleSince + IDLE_TIMEOUT;
+    }
+
+    long idleSince() {
+        return idleSince;
     }
 
     private DatagramChannel createChannel() throws IOException {
@@ -112,6 +119,10 @@ public class UDPConnection extends AbstractConnection {
             return;
         }
         pushToClient(packet);
+        // the resolver takes a new port for each lookup, so an answered one is over
+        if (getId().getDestinationPort() == DNS_PORT && --unanswered <= 0) {
+            close();
+        }
     }
 
     private void processSend() {

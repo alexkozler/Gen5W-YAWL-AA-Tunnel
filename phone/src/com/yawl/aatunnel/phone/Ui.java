@@ -1,4 +1,4 @@
-package com.yawl.aatunnel;
+package com.yawl.aatunnel.phone;
 
 import android.content.Context;
 import android.content.res.Configuration;
@@ -15,7 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /** Compact layouts using the Nemesis 1.18 day/night palette and beveled controls. */
-public final class Ui {
+final class Ui {
     private final Context context;
     private final boolean light;
     public final int bg, ink, sub, accent, good, edge, card, rail;
@@ -53,16 +53,6 @@ public final class Ui {
         TextView brand = text("YAWL", 13, accent, true);
         header.addView(brand);
         TextView title = text(name, 25, ink, true);
-        header.addView(title);
-        return header;
-    }
-
-    public LinearLayout compactHeader(String name) {
-        LinearLayout header = column();
-        header.setPadding(dp(16), dp(6), dp(16), dp(6));
-        header.setBackground(shape(color("1d2326", "ffffff"), color("14191b", "e6ebed"), edge, 0));
-        TextView title = text(name, 20, ink, true);
-        title.setSingleLine(true);
         header.addView(title);
         return header;
     }
@@ -124,14 +114,11 @@ public final class Ui {
     public void actions(LinearLayout parent, Button first, Button second) {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, dp(50), 1);
+        // As high as the longer text needs, on a narrow screen or with large letters.
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
         left.rightMargin = dp(9);
         row.addView(first, left);
-        row.addView(second, new LinearLayout.LayoutParams(0, dp(50), 1));
+        row.addView(second, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
         parent.addView(row);
-    }
-
-    public static void updateText(TextView view, String value) {
-        if (!value.contentEquals(view.getText())) view.setText(value);
     }
 }

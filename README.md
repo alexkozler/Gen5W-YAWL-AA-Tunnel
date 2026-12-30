@@ -24,13 +24,14 @@ Yet Another Wireless Library Android Auto Tunnel. Share your Android phone's cel
 
 The relay and head unit service reconnect automatically. By default, the HU's internet tunnel is active only during wireless Android Auto projection. No additional pairing code or VPN permission prompt is required. The phone can continue using cellular data for its own apps.
 
-The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start foreground discovery, which can remain active while the selected car is connected.
+The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start the foreground relay, which waits while the selected car is connected. Started by hand, by any paired device or after a phone restart, it ends after two minutes without a car.
 
-Phone versions from 0.3.1 on work with HU packages 0.3.0 to 0.3.3. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
+Phone versions from 0.3.1 on and HU packages from 0.3.0 on work with each other. NEMESIS removes an app's settings on every update. From 0.3.4 on the package carries them over; after the update *to* 0.3.4, tap **Enable link** once more. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
 
 ## Architecture
 
-- A NEMESIS-managed root service observes established Android Auto connections using socket tables and the stock projection process. The HU and phone can initiate the secondary Wi-Fi connection in either direction. HU relay sockets bind to the projection interface, including when a wired debugging interface shares its subnet.
+- Both sides sleep until something happens. The car's service waits for the kernel's network messages (interfaces, addresses, routes, rules), the car's own signals that Android Auto started or ended, the phone's call, and the app. The phone waits for Android's messages about Wi-Fi, mobile data, Android Auto and the car. The one regular signal is a heartbeat every five seconds during a link: nothing else tells when the other side vanishes without a word.
+- When Android Auto starts, the root service finds its connection in the socket tables and the stock projection process. The HU and phone can initiate the secondary Wi-Fi connection in either direction. HU relay sockets bind to the projection interface, including when a wired debugging interface shares its subnet.
 - The HU establishes its own TUN device and temporary routing policy for public IPv4 TCP and UDP traffic. The service also configures KitKat's resolver and narrowly scoped firewall rules, preserving existing projection allowlists and HMG-API's managed network rules. Local vehicle and projection subnets use their existing routes.
 - The Android companion detects the Wi-Fi IP and access point using network information, interface addresses and DHCP data. Cellular sockets are explicitly bound to mobile data during a relay session.
 - Installation is a standard data-partition APK and service package, independent of the wireless projection package. A separate recovery process removes the package's runtime network changes when the service exits.
@@ -51,6 +52,16 @@ python build.py --sdk /path/to/android-sdk --jdk /path/to/jdk
 ```
 
 The build produces signed APKs and NEMESIS ZIP packages in `dist/`. A local development signing keystore is generated and reused in `build/`.
+
+The version is in `package/NEMESIS.data` and nowhere else.
+
+## Tests
+
+```sh
+bash tests/run.sh
+```
+
+Requires Docker. The car's service and the phone's relay run in containers with a network of their own: traffic and many connections, Android Auto and Wi-Fi coming and going, a killed service, and a side that falls silent.
 
 ## License
 
@@ -77,6 +88,7 @@ Ideas and how the car behaves. No code was copied from these.
 | [HMG-API](https://github.com/Open-HMG/HMG-API) | AGPL-3.0 | how its network rules are ordered and checked, so that the tunnel leaves them in place |
 | [DataProxy](https://github.com/Sir-MmD/dataproxy) | MIT | the idea of a phone app that sends another device's traffic out over mobile data |
 | [Android's own source](https://android.googlesource.com/platform/libcore/) (KitKat) | see its notices | how the head unit's Android version handles sockets |
+| [AndroidX Car App Library](https://github.com/androidx/androidx/tree/androidx-main/car/app) | Apache-2.0 | how a phone tells its apps that Android Auto connected |
 
 ### Also read
 

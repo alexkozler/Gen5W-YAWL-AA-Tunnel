@@ -509,10 +509,9 @@ activate() {
 
 case "$action" in
     firewall) firewall "$@" ;;
-    peer-route) peer_route "$@" ;;
     activate) activate "$@" ;;
     routes-down) cleanup_routes ;;
-    register) refresh_registration ;;
+    check) firewall "$@" || say 'firewall check failed'; refresh_registration ;;
     cleanup) cleanup_routes; routes_rc=$?; cleanup_firewall; firewall_rc=$?; [ "$routes_rc" = 0 ] && [ "$firewall_rc" = 0 ] ;;
     *) say "unknown action $action"; exit 1 ;;
 esac

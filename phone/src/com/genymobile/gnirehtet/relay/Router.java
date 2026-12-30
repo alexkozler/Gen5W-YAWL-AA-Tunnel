@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified for Gen5W AA Internet: Restrict destinations to public IPv4 addresses and bound the connection count.
+// Modified for YAWL AA Tunnel: Restrict destinations to public IPv4 addresses and bound the connection count.
 
 package com.genymobile.gnirehtet.relay;
 
@@ -27,6 +27,8 @@ import com.yawl.aatunnel.Routes;
 public class Router {
 
     private static final String TAG = Router.class.getSimpleName();
+    // each takes about 330 KB of the phone's memory
+    private static final int MAX_CONNECTIONS = 256;
 
     private final Client client;
     private final Selector selector;
@@ -62,11 +64,23 @@ public class Router {
         }
         Connection connection = find(id);
         if (connection == null) {
-            if (connections.size() >= 256) throw new IOException("Relay connection limit reached");
+            if (connections.size() >= MAX_CONNECTIONS) dropLongestIdle();
             connection = createConnection(id, ipv4Header, transportHeader);
             connections.add(connection);
         }
         return connection;
+    }
+
+    /** Room for a new connection: a datagram socket that waits for nothing gives way. TCP connections stay. */
+    private void dropLongestIdle() throws IOException {
+        UDPConnection oldest = null;
+        for (Connection connection : connections) {
+            if (!(connection instanceof UDPConnection)) continue;
+            UDPConnection datagrams = (UDPConnection) connection;
+            if (oldest == null || datagrams.idleSince() < oldest.idleSince()) oldest = datagrams;
+        }
+        if (oldest == null) throw new IOException("Relay connection limit reached");
+        oldest.close();
     }
 
     private Connection createConnection(ConnectionId id, IPv4Header ipv4Header, TransportHeader transportHeader) throws IOException {

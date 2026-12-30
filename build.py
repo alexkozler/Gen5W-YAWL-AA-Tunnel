@@ -11,7 +11,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "0.3.3"
+# The version is the NEMESIS package's; the apps and the service get it from here.
+VERSION = next(line.split("=", 1)[1].strip() for line in (ROOT / "package/NEMESIS.data").read_text(encoding="utf-8").splitlines()
+               if line.startswith("package-version="))
+VERSION_CODE = sum(int(part) * factor for part, factor in zip(VERSION.split("."), (10000, 100, 1)))
 
 
 def run(*args):
@@ -24,7 +27,7 @@ def build_native(ndk, target, out):
     bin_dir = ndk / "toolchains/llvm/prebuilt" / host / "bin"
     out.parent.mkdir(parents=True, exist_ok=True)
     run(bin_dir / ("clang" + suffix), "--target=" + target, "-static", "-Os", "-fPIE",
-        "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+        "-Wall", "-Wextra", "-Wshadow", "-Werror", f'-DVERSION="{VERSION}"', "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         ROOT / "native/internet.c", "-o", out)
     run(bin_dir / ("llvm-strip" + suffix), "--strip-all", out)
 
@@ -50,6 +53,7 @@ def build_app(name, min_api, sdk, tools, java, javac, keystore, keytool):
         generated.mkdir(exist_ok=True)
         resources = ["-S", app_resources, *resources, "--auto-add-overlay", "-J", generated]
     run(tools / ("aapt" + suffix), "package", "-f", "-M", ROOT / name / "AndroidManifest.xml",
+        "--version-code", VERSION_CODE, "--version-name", VERSION,
         *resources, "-A", ROOT / "third-party", "-I", sdk, "-F", res)
     if app_resources.is_dir():
         source.extend(sorted(generated.rglob("R.java")))
