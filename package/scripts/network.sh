@@ -1,5 +1,9 @@
 #!/system/bin/sh
 # Only this package's runtime rules/table are managed here. No system files are written.
+# Other packages that bring internet may be there too. The one whose rule is asked first has the head unit's traffic.
+# While that is not us, we take nothing.
+# Ends with 0: done, 1: failed, or the sum of: 4 NEMESIS Manager cannot use the link, 8 another package has chosen some
+# users' DNS, 16 another connection goes first.
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
 base=$1
 action=$2
@@ -14,6 +18,9 @@ modem_priority=17689
 modem_guard=YAWLAA_MGR
 in_chain=YAWLAA_IN
 out_chain=YAWLAA_OUT
+users=0-19999 # Android's: the system's and the apps'
+nl='
+'
 
 say() { echo "network: $*"; }
 run() {
@@ -38,41 +45,94 @@ ipt() {
     return "$ipt_rc"
 }
 
-ndc_ok() {
-    result=$(ndc resolver "$@" 2>&1)
-    rc=$?
-    say "ndc resolver $*: $result"
-    [ "$rc" = 0 ] || return 1
-    case "$result" in 200\ *) return 0 ;; *) return 1 ;; esac
+resolver() { # success is only in the text of the answer
+    answer=$(ndc resolver "$@" 2>&1)
+    case "$answer" in 200\ *) return 0 ;; *) return 1 ;; esac
 }
 
-cleanup_routes() {
-    failed=0
-    cleanup_registration || return 1
-    if [ -f "$state/dns-owned" ]; then
-        mode=$(cat "$state/dns-owned")
-        cleared=0
-        case "$mode" in
-            range) ndc_ok clearifaceforuidrange 0 19999 && cleared=1 ;;
-            uid) ndc_ok clearifaceforuid "$tun" 0 19999 && cleared=1 ;;
+# KitKat keeps one DNS choice for each user, and refuses a range in which another package has made one. Then its halves
+# are asked for, and theirs, until only those users are left out. The large pieces come first, so that it costs little to
+# give up at 50 refusals, as with a package that has chosen for everybody.
+# dns-owned has what we were given, dns-refused what to ask for the next time.
+claim_dns() {
+    local todo before refused= pieces range first last middle count
+    before=$(cat "$state/dns-refused" 2>/dev/null)
+    todo=$before
+    [ -s "$state/dns-owned" ] || todo=$users
+    [ -n "$todo" ] || return 0
+    while [ -n "$todo" ]; do
+        pieces= count=0
+        for range in $todo; do
+            first=${range%-*} last=${range#*-}
+            if resolver setifaceforuidrange "$tun" "$first" "$last"; then
+                echo "$first $last" >> "$state/dns-owned"
+            else
+                count=$((count + 1))
+                if [ "$first" = "$last" ]; then refused="$refused $range"; else pieces="$pieces $range"; fi
+            fi
+        done
+        [ "$count" -le 50 ] || { refused="$refused$pieces"; break; }
+        todo=
+        for range in $pieces; do
+            first=${range%-*} last=${range#*-}
+            middle=$(((first + last) / 2))
+            todo="$todo $first-$middle $((middle + 1))-$last"
+        done
+    done
+    echo $refused > "$state/dns-refused"
+    [ -n "$refused" ] || { say "DNS is ours for users $users"; return 0; }
+    [ "$(echo $refused)" = "$before" ] || say "DNS: another package has chosen for users$refused"
+    return 8
+}
+
+# Only what we were given: KitKat takes back the first choice of which either end matches, which may be somebody else's.
+give_dns_back() {
+    local first last left=
+    [ -f "$state/dns-owned" ] || return 0
+    while read -r first last; do
+        resolver clearifaceforuidrange "$first" "$last" && continue
+        case "$answer" in *'Invalid argument'*) continue ;; esac # it has gone already
+        say "DNS for users $first-$last could not be given back: $answer"
+        left="$left${left:+$nl}$first $last"
+    done < "$state/dns-owned"
+    [ -z "$left" ] || { echo "$left" > "$state/dns-owned"; return 1; }
+    resolver flushif "$tun"
+    rm -f "$state/dns-owned" "$state/dns-refused"
+}
+
+looks_up() { # rules, table. Ours are known by their table: others may use the same numbers
+    case "$1 " in *"lookup $2"[!0-9]*) return 0 ;; *) return 1 ;; esac
+}
+
+another_first() { # a rule before ours for all traffic, with a default route behind it
+    local rules line to
+    rules=$(ip rule show 2>&1) || return 1
+    while read -r line; do
+        set -- $line
+        to=${line##*lookup }; to=${to%% *}
+        [ "${1%:}" -le "$priority" ] && [ "$to" != "$table" ] || return 1
+        case "$*" in "$1 from all lookup $to"|"$1 from all iif lo lookup $to") ;; *) continue ;; esac
+        case "$nl$(ip route show table "$to" 2>/dev/null)" in
+            *"${nl}default "*) say "another connection goes first: $*"; return 0 ;;
         esac
-        # EINVAL from KitKat's clear command means the exact mapping is already absent.
-        case "$result" in *'Invalid argument'*) cleared=1 ;; esac
-        if [ "$cleared" = 1 ]; then
-            ndc_ok flushif "$tun" >/dev/null 2>&1
-            rm -f "$state/dns-owned"
-        else
-            say 'DNS cleanup could not be confirmed; retaining recovery marker'
-            failed=1
-        fi
-    fi
+    done <<EOF
+$rules
+EOF
+    return 1
+}
+
+# Each part is tried, whatever became of the one before.
+cleanup_routes() {
+    local failed=0 rules routes rc
+    give_dns_back || failed=1
+    cleanup_registration || failed=1
     if [ -f "$state/route-owned" ]; then
         ip rule del pref "$priority" lookup "$table" >/dev/null 2>&1
         ip route flush table "$table" >/dev/null 2>&1
         rules=$(ip rule show 2>&1)
         rc=$?
         routes=$(ip route show table "$table" 2>/dev/null)
-        case "$rules" in *"$priority:"*|*"lookup $table"*) rc=1 ;; esac
+        looks_up "$rules" "$table" && rc=1
         if [ "$rc" = 0 ] && [ -z "$routes" ]; then
             rm -f "$state/route-owned"
             say 'removed tunnel policy rule and routing table'
@@ -273,7 +333,7 @@ cleanup_registration() {
     fi
     ip route flush table "$fallback" >/dev/null 2>&1
     listing=$(ip rule show 2>&1) || failure=1
-    case "$listing" in *"lookup $fallback"*) failure=1 ;; esac
+    looks_up "$listing" "$fallback" && failure=1
     listing=$(ip route show table "$fallback" 2>/dev/null)
     [ -z "$listing" ] || failure=1
     if [ -f "$state/manager-guards" ]; then
@@ -304,11 +364,13 @@ register_default() {
     local rules routes listing line number destination uid= device address family unused has_modem=0
     [ ! -f "$state/registration-owned" ] || return 1
     listing=$(ip rule show 2>&1) || return 1
-    case "$listing" in *"lookup $fallback"*) say "stock fallback table already referenced: $fallback"; return 1 ;; esac
+    looks_up "$listing" "$fallback" && { say "stock fallback table already referenced: $fallback"; return 1; }
     rules=$(stock_rules) || return 1
     routes=$(stock_main) || return 1
     listing=$(ip route show table "$fallback" 2>/dev/null)
     [ -z "$listing" ] || { say "stock fallback table is in use: $fallback"; return 1; }
+    # Another package that shows Manager its own link has such a rule too. Only one can be first in the main table: if both
+    # tried, each would answer the other's change with its own, for ever.
     case "$rules" in *"$fallback_priority:"*|*"$modem_priority:"*) say 'compatibility policy priority already in use'; return 1 ;; esac
     # On 260903 netd's priority-99 main lookups are individual destinations
     # with more-specific routes. Prove they're explicitly routed before allowing
@@ -359,12 +421,13 @@ EOF
     : > "$state/modem-sources" || return 1
     echo 1 > "$state/registration-owned" || return 1
     # Install on-link entries first so gateways resolve when defaults are copied.
+    # append: two interfaces may share a network, and add refuses its second route.
     while read -r line; do
         case "$line" in default*|'') continue ;; esac
-        run ip route add table "$fallback" $line || return 1
+        run ip route append table "$fallback" $line || return 1
     done < "$state/main-routes"
     while read -r line; do
-        case "$line" in default*) run ip route add table "$fallback" $line || return 1 ;; esac
+        case "$line" in default*) run ip route append table "$fallback" $line || return 1 ;; esac
     done < "$state/main-routes"
     # A stock main table with no route must not fall through to the new default.
     run ip route add unreachable default metric 2147483647 table "$fallback" || return 1
@@ -446,7 +509,7 @@ refresh_registration() {
     register_default && return 0
     say 'main route publication unavailable; the policy tunnel remains usable'
     cleanup_registration || return 1
-    return 2
+    return 4
 }
 
 peer_route() {
@@ -470,7 +533,7 @@ activate() {
     shift 3
     # Refuse another component's routing policy/table rather than replacing it.
     rules=$(ip rule show 2>&1) || return 1
-    case "$rules" in *"$priority:"*|*"lookup $table"*) say 'routing rule or table already in use'; return 1 ;; esac
+    looks_up "$rules" "$table" && { say 'routing table already in use'; return 1; }
     routes=$(ip route show table "$table" 2>/dev/null)
     [ -z "$routes" ] || { say 'routing table already contains entries'; return 1; }
     echo 1 > "$state/route-owned" || return 1
@@ -489,29 +552,27 @@ activate() {
     verify_route 1.1.1.1 || return 1
     verify_route 8.8.8.8 || return 1
     peer_route "$iface" "$local_ip" "$peer_ip" || return 1
+    : > "$state/dns-owned" || return 1
+    resolver setifdns "$tun" '' 1.1.1.1 8.8.8.8 || { say "DNS servers refused: $answer"; return 1; }
+}
 
-    # KitKat supports an exact UID range resolver mapping. Existing overlapping ranges
-    # are rejected by netd; leave their DNS alone if that happens.
-    ndc_ok setifdns "$tun" '' 1.1.1.1 8.8.8.8 || return 1
-    if ndc_ok setifaceforuidrange "$tun" 0 19999; then
-        echo range > "$state/dns-owned" || { ndc_ok clearifaceforuidrange 0 19999; return 1; }
-    else
-        # Some KitKat revisions expose the same operation under a different command.
-        case "$result" in *'Unknown'*|*'unknown'*|*'invalid command'*|*'Invalid command'*)
-            ndc_ok setifaceforuid "$tun" 0 19999 || return 1
-            echo uid > "$state/dns-owned" || { ndc_ok clearifaceforuid "$tun" 0 19999; return 1; } ;;
-            *) return 1 ;;
-        esac
-    fi
-    say 'configured temporary resolver for HU UIDs 0-19999'
-    return 0
+# What the link needs besides its routes, looked at again after each change in the head unit's network.
+check() {
+    local dns result
+    another_first && return 16
+    claim_dns; dns=$?
+    firewall "$@" || say 'firewall check failed'
+    refresh_registration; result=$?
+    [ "$result" = 1 ] && return 1
+    return $((result + dns))
 }
 
 case "$action" in
     firewall) firewall "$@" ;;
     activate) activate "$@" ;;
     routes-down) cleanup_routes ;;
-    check) firewall "$@" || say 'firewall check failed'; refresh_registration ;;
+    first) another_first && exit 16; exit 0 ;;
+    check) check "$@" ;;
     cleanup) cleanup_routes; routes_rc=$?; cleanup_firewall; firewall_rc=$?; [ "$routes_rc" = 0 ] && [ "$firewall_rc" = 0 ] ;;
     *) say "unknown action $action"; exit 1 ;;
 esac

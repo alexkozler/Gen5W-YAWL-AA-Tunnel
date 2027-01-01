@@ -1,6 +1,6 @@
 #!/bin/bash
 # The service, the network script and the phone's relay against each other, in containers: tests/run.sh [scene ...]
-# Scenes: traffic, life, silence (car.py); all of them, at the same time, without a name. Takes about a minute.
+# Scenes: traffic, life, silence, turns, sharing (car.py); all of them, at the same time, without a name. Takes about a minute.
 # Needs Docker with /dev/net/tun. IMAGE: another image with gcc, mksh, JDK 21 and Python 3, instead of tests/Dockerfile.
 set -e
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ SRC=$(pwd -W 2>/dev/null || pwd)
 RUN=aatunnel-test-$$
 export MSYS_NO_PATHCONV=1
 [ -n "$IMAGE" ] || { IMAGE=aatunnel-test; docker build -q -t $IMAGE tests > /dev/null; }
-SCENES=${*:-traffic life silence}
+SCENES=${*:-traffic life silence turns sharing}
 end() {
     docker ps -aq --filter "label=run=$RUN" | xargs -r docker rm -f > /dev/null
     docker network rm $RUN-wifi $RUN-net > /dev/null 2>&1 || true

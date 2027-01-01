@@ -4,7 +4,7 @@
  * It sleeps in one poll() until something happens and only then looks: the app says that Android Auto started or
  * ended or that a setting changed (control socket), a phone connects (listener), or the kernel reports a change of
  * addresses or routes (netlink). The only clock is the link's heartbeat, since nothing says that a phone is gone
- * without a word.
+ * without a word, or that another package has given DNS back.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -48,6 +48,10 @@
 #define DEAD_MS 25000
 #define ANSWER_MS 5000          // for the phone's part of the handshake: it may have to wake its mobile data
 #define LOCK_SECONDS 10         // for an earlier service to clean up; it takes about two
+#define TABLE 197               // network.sh's routing tables
+#define FALLBACK_TABLE 198
+#define SETUP_TRIES 6           // in a row, each after a change in the network
+#define DNS_TRIES 6             // for DNS that another package has, one with each heartbeat
 #define MAX_LOCAL 32
 #define MAX_PEERS 12
 #define MAX_CLIENTS 6
@@ -119,6 +123,9 @@ static bool look = true;        // Android Auto started or a setting changed: re
 static bool aa_ended;           // the car said that its Android Auto session is over
 static bool wifi_changed;       // interfaces or addresses
 static bool routes_changed;     // routes or rules
+static bool others_changed;     // any of these, and it was not us
+static bool held_up;            // another connection goes first or the setup failed: look again once others_changed
+static int tun_index;           // the number of our last TUN
 
 static char shown[1024];        // the state as the app reads it: key=value lines, an empty one at the end
 
@@ -206,16 +213,30 @@ static void hear_client(int i) {
     else if (clients[i].watching) show_client(i);
 }
 
+/* Whether a report is about our TUN, our routing tables or the rules for them. */
+static bool about_us(struct nlmsghdr *m) {
+    if (m->nlmsg_type < RTM_NEWROUTE) // a report about an address has the interface's number in the same place
+        return ((struct ifinfomsg *)NLMSG_DATA(m))->ifi_index == tun_index;
+    struct rtmsg *route = NLMSG_DATA(m); // and one about a rule its table
+    if (route->rtm_table == TABLE || route->rtm_table == FALLBACK_TABLE) return true;
+    if (m->nlmsg_type >= RTM_NEWRULE) return false;
+    int left = (int)RTM_PAYLOAD(m), device = 0;
+    for (struct rtattr *a = RTM_RTA(route); RTA_OK(a, left); a = RTA_NEXT(a, left))
+        if (a->rta_type == RTA_OIF) memcpy(&device, RTA_DATA(a), sizeof(device));
+    return device && device == tun_index;
+}
+
 static void hear_kernel(void) {
     _Alignas(struct nlmsghdr) char buffer[8192];
     for (;;) {
         ssize_t n = recv(routes, buffer, sizeof(buffer), 0);
-        if (n < 0 && errno == ENOBUFS) { wifi_changed = routes_changed = true; continue; } // some were lost
+        if (n < 0 && errno == ENOBUFS) { wifi_changed = routes_changed = others_changed = true; continue; } // some were lost
         if (n <= 0) return;
         unsigned left = (unsigned)n;
         for (struct nlmsghdr *m = (struct nlmsghdr *)buffer; NLMSG_OK(m, left); m = NLMSG_NEXT(m, left)) {
             if (m->nlmsg_type >= RTM_NEWROUTE) routes_changed = true;
             else wifi_changed = true;
+            if (!about_us(m)) others_changed = true;
         }
     }
 }
@@ -488,6 +509,8 @@ static size_t find_peers(const Config *config, Peer peers[MAX_PEERS], char *deta
 
 /* ---- The network script. It ends its pipe when it is done, so the packet loop can go on meanwhile ---- */
 
+/* How it ends; the last three can come together. */
+enum { DONE = 0, FAILED = 1, NO_MANAGER = 4, SHARED_DNS = 8, NOT_FIRST = 16 };
 typedef struct { pid_t pid; int fd; } Job;
 
 static bool job_start(Job *job, const char *action, const char **extra, size_t count) {
@@ -498,7 +521,7 @@ static bool job_start(Job *job, const char *action, const char **extra, size_t c
     for (size_t i = 0; i < count; i++) argv[4 + i] = (char *)extra[i];
     argv[4 + count] = NULL;
     job->pid = fork();
-    if (job->pid == 0) { fcntl(ends[1], F_SETFD, 0); execv(argv[0], argv); _exit(127); }
+    if (job->pid == 0) { fcntl(ends[1], F_SETFD, 0); execv(argv[0], argv); _exit(FAILED); }
     close(ends[1]);
     if (job->pid < 0) { close(ends[0]); job->pid = 0; return false; }
     job->fd = ends[0];
@@ -511,12 +534,12 @@ static int job_end(Job *job) {
     while ((got = waitpid(job->pid, &result, 0)) < 0 && errno == EINTR) {}
     close(job->fd);
     *job = (Job){0, -1};
-    return got > 0 && WIFEXITED(result) ? WEXITSTATUS(result) : -1;
+    return got > 0 && WIFEXITED(result) ? WEXITSTATUS(result) : FAILED;
 }
 
 static int network(const char *action, const char **extra, size_t count) {
     Job job = {0, -1};
-    return job_start(&job, action, extra, count) ? job_end(&job) : -1;
+    return job_start(&job, action, extra, count) ? job_end(&job) : FAILED;
 }
 
 static bool cidr(const Local *local, char out[32]) {
@@ -683,6 +706,14 @@ static bool expected(const Config *config, const Local *local, uint32_t ip) {
     return false;
 }
 
+/* Another package's connection may be in use. Then the phone is left alone, and nothing of the network is taken. */
+static bool our_turn(void) {
+    if (network("first", NULL, 0) != NOT_FIRST) return true;
+    held_up = true;
+    state("Another connection goes first", "The head unit's internet comes from there. The link starts when it ends.", NULL, false);
+    return false;
+}
+
 typedef struct { int fd; uint32_t ip; } Call;
 static Call again = {-1, 0};    // a call from the phone that we were still linked with
 
@@ -703,6 +734,7 @@ static int answer_phone(const Config *config, const Ap *ap, Peer *peer) {
         *peer = (Peer){ap->local, call.ip, "called us"};
         char ip[INET_ADDRSTRLEN]; ip_text(peer->ip, ip);
         if (!expected(config, &ap->local, peer->ip)) log_line("%s called, but Android Auto does not run with it", ip);
+        else if (!our_turn()) log_line("%s called, but is not needed now", ip);
         else if (handshake(fd)) { log_line("linked with %s, which called", ip); return fd; }
         else log_line("%s called, handshake failed: %s", ip, strerror(errno));
         close(fd);
@@ -734,6 +766,9 @@ static int create_tun(void) {
     memset(&ifr, 0, sizeof(ifr)); ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
     strcpy(ifr.ifr_name, TUN_NAME);
     if (ioctl(fd, TUNSETIFF, &ifr) || strcmp(ifr.ifr_name, TUN_NAME)) { int saved = errno; close(fd); errno = saved; return -1; }
+    int any = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (any >= 0 && !ioctl(any, SIOCGIFINDEX, &ifr)) tun_index = ifr.ifr_ifindex;
+    if (any >= 0) close(any);
     return fd;
 }
 
@@ -808,6 +843,14 @@ static bool send_up(int relay) {
     return true;
 }
 
+static void show_link(const Peer *peer, int result) {
+    char detail[160];
+    snprintf(detail, sizeof(detail), "Public IPv4 goes over the phone%s%s",
+             result & NO_MANAGER ? ". NEMESIS Manager cannot use it now." : ", for NEMESIS Manager too.",
+             result & SHARED_DNS ? " Some apps' DNS is set by another package." : "");
+    state("Phone link active", detail, peer, true);
+}
+
 /* Carries packets until something ends the link; says what. */
 static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer *peer, bool require_aa,
                                    uint64_t *sent, uint64_t *received) {
@@ -815,8 +858,9 @@ static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer 
     long long heard = now_ms(), beat = heard + HEARTBEAT_MS;
     const char *end = NULL;
     Job job = {0, -1};
-    // The script publishes the default route that NEMESIS Manager reads, and looks at it and at the firewall again
-    // after each change of routes.
+    int result = DONE, dns_tries = DNS_TRIES;
+    // The script sets DNS and publishes the default route that NEMESIS Manager reads. It looks at them and at the
+    // firewall again after each change of routes.
     char local[INET_ADDRSTRLEN], subnet[32];
     const char *args[] = {peer->local.name, ip_text(peer->local.ip, local), subnet};
     if (!cidr(&peer->local, subnet)) return "the car's Wi-Fi address is not usable";
@@ -830,11 +874,13 @@ static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer 
         if (look) { look = false; if (!read_config().enabled) { end = "switched off in the app"; break; } }
         if (wifi_changed) { wifi_changed = false; if (!local_up(&peer->local)) { end = "the car's Wi-Fi went off"; break; } }
         if (now - heard >= DEAD_MS) { end = "nothing heard from the phone"; break; }
-        if (routes_changed && !job.pid) { routes_changed = false; job_start(&job, "check", args, 3); }
         if (now >= beat && up.start == up.end) {
             memcpy(up.data, heartbeat, sizeof(heartbeat)); up.end = sizeof(heartbeat);
             beat = now + HEARTBEAT_MS;
+            // Some packages keep an app's DNS for good, others give it back when they see us.
+            if (result & SHARED_DNS && dns_tries > 0) { dns_tries--; routes_changed = true; }
         }
+        if (routes_changed && !job.pid) { routes_changed = others_changed = false; job_start(&job, "check", args, 3); }
         if (!send_up(relay)) { end = "the phone closed the link"; break; }
         int full = deliver(tun, received);
         if (full < 0) { end = "packets could not be delivered"; break; }
@@ -855,14 +901,14 @@ static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer 
         }
         events_take(p);
         if (script->revents) {
-            int result = job_end(&job);
-            // What changed meanwhile was its own doing. After a success one more look costs little and finds nothing
-            // to do; after a failure it would fail for ever.
+            result = job_end(&job);
+            // Its own changes call for one more look. After a success that costs little and finds nothing to do; after
+            // a failure it would fail for ever, so then only the changes of others count.
             hear_kernel();
-            if (result) routes_changed = false;
-            if (result == 1) end = "the default route could not be taken back";
-            else state("Phone link active", result == 0 ? "Public IPv4 goes over the phone, for NEMESIS Manager too."
-                    : "Public IPv4 goes over the phone. NEMESIS Manager cannot use it now.", peer, true);
+            if (result & ~SHARED_DNS) routes_changed = others_changed;
+            if (result & NOT_FIRST) { end = "another connection goes first"; look = true; }
+            else if (result & FAILED) end = "the default route could not be taken back";
+            else show_link(peer, result);
         }
         if (caller->revents) {
             // Our phone calls only when it has no link any more, as after it lost the Wi-Fi for a moment.
@@ -885,9 +931,11 @@ static const char *forward_packets(int relay, int tun, const Ap *ap, const Peer 
 /* False: our network changes may still be there. */
 static bool run_link(int relay, const Ap *ap, const Peer *peer, bool require_aa) {
     int tun = create_tun();
+    held_up = true;
     if (tun < 0) state("TUN unavailable", strerror(errno), peer, false);
     else if (activate(peer)) state("Network setup failed", "The phone answered, but routes or DNS could not be set. See Logs.", peer, false);
     else {
+        held_up = false;
         uint64_t sent = 0, received = 0;
         const char *why = forward_packets(relay, tun, ap, peer, require_aa, &sent, &received);
         char detail[160];
@@ -906,14 +954,17 @@ static int run_daemon(void) {
     if (!events_open()) return 1;
     Ap ap = {.listener = -1};
     bool clean = ap_reset(&ap);
+    int failures = 0;
     while (!stopping) {
         Config config = read_config();
         Peer peers[MAX_PEERS], peer;
         char detail[512];
         size_t count = 0;
         int relay = -1;
-        bool called = look;
-        look = wifi_changed = routes_changed = false;
+        if (look) failures = 0;
+        bool called = look || (held_up && others_changed && failures < SETUP_TRIES);
+        if (called) held_up = false;
+        look = wifi_changed = routes_changed = others_changed = false;
         if (!clean && !(clean = ap_reset(&ap))) {
             state("Recovering network state", "The last link's routes or rules could not be removed yet.", NULL, false);
         } else if (!config.enabled) {
@@ -923,7 +974,7 @@ static int run_daemon(void) {
             if (called) { count = find_peers(&config, peers, detail, sizeof(detail)); log_line("%s", detail); }
             if (ap_open(&ap, &config, count ? &peers[0].local : NULL, called)) {
                 relay = answer_phone(&config, &ap, &peer);
-                if (relay < 0 && count) relay = call_phone(peers, count, &peer);
+                if (relay < 0 && count) { if (our_turn()) relay = call_phone(peers, count, &peer); }
                 else if (relay < 0 && (called || aa_ended)) state(config.require_aa ? "Waiting for Android Auto"
                         : "Waiting for a phone on the Wi-Fi", "The link starts by itself.", NULL, false);
             }
@@ -931,6 +982,7 @@ static int run_daemon(void) {
         if (relay >= 0) {
             long long began = now_ms();
             clean = run_link(relay, &ap, &peer, config.require_aa);
+            failures = held_up ? failures + 1 : 0;
             // Call the phone back after a link that worked. After a short one it is the phone's turn.
             if (now_ms() - began > DEAD_MS && !aa_ended) look = true;
             continue;

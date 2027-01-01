@@ -1,8 +1,9 @@
-"""The car's side of the test, in a container of its own: car.py <traffic | life | silence> <phone> <mute phone>.
+"""The car's side of the test, in a container of its own: car.py <scene> <phone> <mute phone>. The scenes are at the end.
 
 The service is the real one with the real network script; ip, iptables and ndc are stub.py. Traffic runs over a real TUN.
 """
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -81,6 +82,30 @@ def firewall_and_routes():
     out += subprocess.run([SYSTEM + '/iptables', '-t', 'mangle', '-S'], capture_output=True, text=True).stdout
     out += subprocess.run([SYSTEM + '/ip', 'rule', 'show'], capture_output=True, text=True).stdout
     return sorted(set(re.findall(r'YAWLAA_\w+|lookup 19[78]', out)))
+
+
+def tool(line):
+    subprocess.run([SYSTEM + '/' + line.split()[0], *line.split()[1:]], check=True, stdout=subprocess.DEVNULL)
+
+
+def network_changes():
+    """An address and its route come and go, and the kernel reports it. The stand-ins' rules are not the kernel's."""
+    ioctl(0x8916, '16sHH4s', b'wlan0:1', socket.AF_INET, 0, socket.inet_aton('192.0.2.1'))
+    ioctl(0x8916, '16sHH4s', b'wlan0:1', socket.AF_INET, 0, b'\0' * 4)
+
+
+def dns():
+    """Who has which users' DNS."""
+    with open('/tmp/stub.lock') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        with open('/tmp/stub.json') as f:
+            return sorted(json.load(f)['dns'], key=lambda e: e[1])
+
+
+def all_but(*users):
+    """Whether we have the DNS of all users but these."""
+    ours = sum(last - first + 1 for name, first, last in dns() if name == 'enyawl0')
+    return ours == 20000 - len(users) and not any(f <= u <= l for name, f, l in dns() if name == 'enyawl0' for u in users)
 
 
 def nothing_left():
@@ -248,9 +273,7 @@ def traffic():
 
     def change_routes():
         while not stop.wait(1):
-            wlan = socket.inet_aton('192.0.2.1')
-            ioctl(0x8916, '16sHH4s', b'wlan0:1', socket.AF_INET, 0, wlan)      # an address and its route come
-            ioctl(0x8916, '16sHH4s', b'wlan0:1', socket.AF_INET, 0, b'\0' * 4)  # and go
+            network_changes()
     changer = threading.Thread(target=change_routes)
     changer.start()
     p = pings(8)
@@ -377,7 +400,7 @@ def silence():
     settings(phone=MUTE)
     for marker in MARKERS:
         with open(RUNTIME + '/' + marker, 'w') as f:
-            f.write('range\n' if marker == 'dns-owned' else '1\n')
+            f.write('0 19999\n' if marker == 'dns-owned' else '1\n')
     with open(RUNTIME + '/boot', 'w') as f:
         f.write('an earlier one\n')
     s = Service([SYSTEM + '/sh', BASE + '/svc/internet.sh'])
@@ -398,8 +421,141 @@ def silence():
     check('nothing is left', nothing_left(), firewall_and_routes())
 
 
+def switch(s, on):
+    settings(enabled=on, aa=True)
+    tell(b'l')
+    return until(s.connected if on else lambda: s.says('Internet link off') and nothing_left(), 10)
+
+
+def turns():
+    """Another package's connection comes and goes, and a setup that fails."""
+    first = '7700 iif lo lookup 77'
+    settings(aa=True)
+    aa = android_auto()
+    tool('ip route add default dev other0 table 77')
+    tool('ip rule add pref ' + first)
+    tool('ndc resolver setifaceforuidrange other0 0 19999')
+    s = Service()
+    waits = lambda: s.says('Another connection goes first')
+    check('another connection goes first: it is said', until(waits, 10) is not None, s.state)
+    time.sleep(0.5)
+    before = calls()
+    woken = s.wakeups(4)
+    check('the service sleeps meanwhile', woken == 0 and calls() == before, '%d wake-ups, %d commands in 4 s' % (woken, calls() - before))
+    phone('call')
+    check('a phone that calls is turned away', until(s.connected, 1.5) is None and 'is not needed now' in open(LOG).read())
+    network_changes()
+    time.sleep(1)
+    check('nothing is taken: no TUN, no rule, no DNS, no call to the phone', waits() and not os.path.exists('/sys/class/net/enyawl0')
+          and 'lookup 197' not in firewall_and_routes() and dns() == [['other0', 0, 19999]] and 'linked with' not in open(LOG).read())
+    tool('ip rule del pref ' + first)
+    tool('ndc resolver clearifaceforuidrange 0 19999')
+    network_changes()
+    took = until(s.connected, 10)
+    check('it ends: the link comes up by itself', took is not None, '%s s' % took)
+    check('with everybody\'s DNS', until(all_but, 5) is not None, dns())
+
+    tool('ip rule add pref ' + first)
+    network_changes()
+    took = until(waits, 10)
+    check('another connection comes during a link: the link ends', took is not None, '%s s' % took)
+    check('and gives back all it had', not os.path.exists('/sys/class/net/enyawl0') and 'lookup 197' not in firewall_and_routes() and dns() == [], dns())
+    tool('ip rule del pref ' + first)
+    network_changes()
+    check('it ends: the link is back', until(s.connected, 10) is not None, s.state)
+    check('switched off: nothing is left', switch(s, False) is not None, firewall_and_routes())
+
+    links = lambda: open(LOG).read().count('linked with')
+    with open('/tmp/fail', 'w') as f:
+        f.write('ndc resolver setifdns')
+    settings(aa=True)
+    tell(b'l')
+    failed_now = lambda: s.says('Network setup failed')
+    check('a setup that fails is said', until(failed_now, 10) is not None, s.state)
+    time.sleep(1.5)
+    before = calls()
+    woken = s.wakeups(4)
+    check('our own clean-up is no reason to try again', calls() == before and woken == 0, '%d wake-ups, %d commands in 4 s' % (woken, calls() - before))
+    before = links()
+    for _ in range(8):
+        network_changes()
+        time.sleep(1)
+    check('each change by others is, six times in all', links() - before == 5, '%d more tries' % (links() - before))
+    os.rename('/tmp/fail', '/tmp/fail.off')
+    check('Android Auto starts again: one more, and it works', switch(s, True) is not None, s.state)
+    check('switched off: nothing is left', switch(s, False) is not None, firewall_and_routes())
+
+    os.rename('/tmp/fail.off', '/tmp/fail')
+    tell(b'l')
+    settings(aa=True)
+    tell(b'l')
+    until(failed_now, 10)
+    os.rename('/tmp/fail', '/tmp/fail.off')
+    time.sleep(1)
+    network_changes()
+    check('a try after a failure can succeed', until(s.connected, 10) is not None, s.state)
+    s.process.terminate()
+    s.process.wait(10)
+    check('nothing is left after the service', nothing_left() and dns() == [], firewall_and_routes())
+    aa.kill()
+
+
+def sharing():
+    """Other packages have DNS, rules and routes of their own beside the link."""
+    shared = lambda: "Some apps' DNS is set by another package" in s.state.get('detail', '')
+    manager = lambda: 'for NEMESIS Manager too' in s.state.get('detail', '')
+    settings(aa=True)
+    aa = android_auto()
+    for user in (10051, 10060):
+        tool('ndc resolver setifaceforuidrange other0 %d %d' % (user, user))
+    s = Service()
+    check('two apps\' DNS belongs to another package: the link comes up', until(s.connected, 15) is not None, s.state)
+    check('everybody else\'s is ours, and it is said', until(lambda: shared() and all_but(10051, 10060), 5) is not None, s.state)
+    check('a new connection', new_connection())
+    tool('ndc resolver clearifaceforuidrange 10051 10051')
+    took = until(lambda: all_but(10060), 7)
+    check('one is given back: it is ours with the next heartbeat', took is not None, '%s s' % took)
+    time.sleep(31 - (took or 0))
+    before = calls()
+    time.sleep(6)
+    check('the other is not asked for again and again', calls() == before and s.connected(), '%d commands in 6 s' % (calls() - before))
+    check('switched off: nothing of ours is left, and the other still there', switch(s, False) is not None
+          and dns() == [['other0', 10060, 10060]], dns())
+    tool('ndc resolver clearifaceforuidrange 10060 10060')
+
+    tool('ndc resolver setifaceforuidrange other0 0 19999')
+    before = calls()
+    check('everybody\'s DNS belongs to another package: the link comes up', switch(s, True) is not None, s.state)
+    check('and it is said', until(shared, 5) is not None and dns() == [['other0', 0, 19999]], '%s, %d commands' % (s.state.get('detail'), calls() - before))
+    check('a new connection', new_connection())
+    tool('ndc resolver clearifaceforuidrange 0 19999')
+    took = until(lambda: all_but() and not shared(), 7)
+    check('it is given back: all is ours with the next heartbeat', took is not None, '%s s, %s' % (took, dns()))
+    check('switched off: nothing is left', switch(s, False) is not None and dns() == [], dns())
+
+    # Another package uses our rule's number, and two interfaces are in the same network.
+    tool('ip rule add pref 17690 lookup 78')
+    tool('ip route append 172.31.77.0/24 dev other1 table main')
+    check('a foreign rule with our number: the link comes up', switch(s, True) is not None, s.state)
+    check('two interfaces in one network: NEMESIS Manager gets its route', until(manager, 10) is not None, s.state.get('detail'))
+    with open('/tmp/fail', 'w') as f:
+        f.write('ip route del default dev enyawl0')
+    settings(enabled=False, aa=True)
+    tell(b'l')
+    check('a part of the clean-up fails: DNS is given back all the same', until(lambda: dns() == [] and 'lookup 197' not in firewall_and_routes(), 10)
+          is not None, '%s %s' % (dns(), firewall_and_routes()))
+    os.rename('/tmp/fail', '/tmp/fail.off')
+    network_changes()
+    check('and the rest with the next event', until(nothing_left, 10) is not None, firewall_and_routes())
+    out = subprocess.run([SYSTEM + '/ip', 'rule', 'show'], capture_output=True, text=True).stdout
+    check('the foreign rule stays', '17690: from all lookup 78' in out, out)
+    s.process.terminate()
+    s.process.wait(10)
+    aa.kill()
+
+
 set_up()
-{'traffic': traffic, 'life': life, 'silence': silence}[SCENE]()
+{'traffic': traffic, 'life': life, 'silence': silence, 'turns': turns, 'sharing': sharing}[SCENE]()
 if failed:
     print(open(LOG).read())
 sys.exit(1 if failed else 0)

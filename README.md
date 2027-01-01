@@ -24,15 +24,18 @@ Yet Another Wireless Library Android Auto Tunnel. Share your Android phone's cel
 
 The relay and head unit service reconnect automatically. By default, the HU's internet tunnel is active only during wireless Android Auto projection. No additional pairing code or VPN permission prompt is required. The phone can continue using cellular data for its own apps.
 
+It can be installed beside other packages that bring internet, such as [USB Ethernet](https://github.com/tewan/gen5w-USB-Ethernet) or YAWL USB Tether. One connection is used at a time. If another one goes first, Status says so, the tunnel takes nothing and leaves the phone alone. The link starts by itself when that connection ends. If Status says that some apps' DNS is set by another package, everything goes over the phone, but these apps look names up the way that package wants.
+
 The apps automatically detect the Wi-Fi peer. IP address and projection TCP port overrides are available for nonstandard configurations. After one-time setup, the companion can stay closed and restores automatic startup after a phone reboot. Android binds a lightweight watcher while the associated car is connected. A verified HU tunnel handshake starts the foreground relay, which stops when the tunnel ends. The watcher can catch the next AA session even if the car's Bluetooth remains connected. Older Android versions and phones without a companion association use Bluetooth broadcasts to start the foreground relay, which waits while the selected car is connected. Started by hand, by any paired device or after a phone restart, it ends after two minutes without a car.
 
 Phone versions from 0.3.1 on and HU packages from 0.3.0 on work with each other. NEMESIS removes an app's settings on every update. From 0.3.4 on the package carries them over; after the update *to* 0.3.4, tap **Enable link** once more. Open the updated phone app once to complete the setup flow. The phone app's setup control also allows you to change the car or revisit permission and battery settings.
 
 ## Architecture
 
-- Both sides sleep until something happens. The car's service waits for the kernel's network messages (interfaces, addresses, routes, rules), the car's own signals that Android Auto started or ended, the phone's call, and the app. The phone waits for Android's messages about Wi-Fi, mobile data, Android Auto and the car. The one regular signal is a heartbeat every five seconds during a link: nothing else tells when the other side vanishes without a word.
+- Both sides sleep until something happens. The car's service waits for the kernel's network messages (interfaces, addresses, routes, rules), the car's own signals that Android Auto started or ended, the phone's call, and the app. The phone waits for Android's messages about Wi-Fi, mobile data, Android Auto and the car. The one regular signal is a heartbeat every five seconds during a link: nothing else tells when the other side vanishes without a word. For the first half minute it is also when the tunnel asks again for DNS that another package holds, because Android does not tell when that is given back.
 - When Android Auto starts, the root service finds its connection in the socket tables and the stock projection process. The HU and phone can initiate the secondary Wi-Fi connection in either direction. HU relay sockets bind to the projection interface, including when a wired debugging interface shares its subnet.
 - The HU establishes its own TUN device and temporary routing policy for public IPv4 TCP and UDP traffic. The service also configures KitKat's resolver and narrowly scoped firewall rules, preserving existing projection allowlists and HMG-API's managed network rules. Local vehicle and projection subnets use their existing routes.
+- Of several connections, the one whose routing rule is asked first has the head unit's traffic. The tunnel's rule has the number 17690 and is known by its table, 197, as others may use the same number. KitKat keeps one DNS choice for each Android user and refuses a second one: users for whom another package has chosen are left out, everybody else gets the tunnel's. Only what was given is given back. After a setup that failed, the next change by others in the network is a reason to try again, up to six times.
 - The Android companion detects the Wi-Fi IP and access point using network information, interface addresses and DHCP data. Cellular sockets are explicitly bound to mobile data during a relay session.
 - Installation is a standard data-partition APK and service package, independent of the wireless projection package. A separate recovery process removes the package's runtime network changes when the service exits.
 
@@ -61,7 +64,7 @@ The version is in `package/NEMESIS.data` and nowhere else.
 bash tests/run.sh
 ```
 
-Requires Docker. The car's service and the phone's relay run in containers with a network of their own: traffic and many connections, Android Auto and Wi-Fi coming and going, a killed service, and a side that falls silent.
+Requires Docker. The car's service and the phone's relay run in containers with a network of their own: traffic and many connections, Android Auto and Wi-Fi coming and going, a killed service, a side that falls silent, and other packages' connections, DNS and rules beside the link.
 
 ## License
 
@@ -88,6 +91,7 @@ Ideas and how the car behaves. No code was copied from these.
 | [HMG-API](https://github.com/Open-HMG/HMG-API) | AGPL-3.0 | how its network rules are ordered and checked, so that the tunnel leaves them in place |
 | [DataProxy](https://github.com/Sir-MmD/dataproxy) | MIT | the idea of a phone app that sends another device's traffic out over mobile data |
 | [Android's own source](https://android.googlesource.com/platform/libcore/) (KitKat) | see its notices | how the head unit's Android version handles sockets |
+| [USB Ethernet](https://github.com/tewan/gen5w-USB-Ethernet) by tewan | GPL-2.0 | what it takes to live beside other internet packages, worked out with its author |
 | [AndroidX Car App Library](https://github.com/androidx/androidx/tree/androidx-main/car/app) | Apache-2.0 | how a phone tells its apps that Android Auto connected |
 
 ### Also read
